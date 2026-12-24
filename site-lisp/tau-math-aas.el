@@ -14,14 +14,13 @@
 ;; - Clean `undo-boundary' before every expansion so `C-/' reverts the
 ;;   expansion back to the raw typed characters.
 ;; - Built-in `TAB' jump inside math to hop into the next empty `{}' or
-;;   past closing delimiters (`}', `\)', `\]', `$') with no snippet engine.
+;;   past closing delimiters (`}', `\)', `\]') with no snippet engine.
 
 ;;; Code:
 
 (require 'cl-lib)
 
 (defvar tau-math-aas-mode)
-(declare-function texmathp "ext:texmathp" ())
 (declare-function org-element-context "org-element" (&optional element))
 (declare-function org-at-heading-p "org" (&optional invisible-not-ok))
 (declare-function org-at-table-p "org-table" (&optional table-type))
@@ -136,37 +135,24 @@ Each rule is a vector [KEY TEMPLATE SCOPE], where SCOPE is `text',
      tbl)
     (setq tau-math-aas--index tbl)))
 
-(defconst tau-math-aas--tex-delimiter
-  (rx (or "$$" "$" "\\(" "\\)" "\\[" "\\]"
-          (seq "\\" (or "begin" "end") "{"
-               (or "math" "displaymath" "equation" "align" "alignat"
-                   "gather" "multline" "flalign" "eqnarray")
-               (? "*") "}")))
-  "Math delimiters recognized in built-in LaTeX mode.")
+(defun tau-math-aas-org-fragment-p (element)
+  "Return non-nil for an Org ELEMENT delimited by \\(...\\) or \\[...\\]."
+  (and (eq (org-element-type element) 'latex-fragment)
+       (string-match-p (rx bos (or "\\(" "\\["))
+                       (org-element-property :value element))))
 
 (defun tau-math-aas--tex-math-p ()
-  "Use AUCTeX when available, otherwise scan the current TeX paragraph."
-  (if (fboundp 'texmathp)
-      (texmathp)
-    (save-match-data
-      (save-excursion
-        (let ((end (point)) delimiter)
-          ;; TeX disallows paragraph breaks in math.  Bound work on large
-          ;; generated files that have no blank lines.
-          (let ((limit (max (point-min) (- end 8192))))
-            (unless (re-search-backward "^[ \t]*$" limit t)
-              (goto-char limit)))
-          (while (re-search-forward tau-math-aas--tex-delimiter end t)
-            (let* ((token (match-string-no-properties 0))
-                   (state (save-excursion (syntax-ppss (match-beginning 0)))))
-              (unless (or (nth 3 state) (nth 4 state) (nth 5 state))
-                (setq delimiter
-                      (cond ((member token '("$" "$$"))
-                             (unless (equal token delimiter) token))
-                            ((or (member token '("\\(" "\\["))
-                                 (string-prefix-p "\\begin" token))
-                             token))))))
-          delimiter)))))
+  "Check the current TeX paragraph for an unclosed \\( or \\[."
+  (save-match-data
+    (save-excursion
+      (let* ((end (point)) (limit (max (point-min) (- end 8192))) math)
+        (unless (re-search-backward "^[ \t]*$" limit t)
+          (goto-char limit))
+        (while (re-search-forward (rx "\\" (any "()[]")) end t)
+          (let ((state (save-excursion (syntax-ppss (match-beginning 0)))))
+            (unless (or (nth 3 state) (nth 4 state) (nth 5 state))
+              (setq math (memq (char-before) '(?\( ?\[))))))
+        math))))
 
 (defun tau-math-aas--empty-display-p ()
   "Recognize the empty line created by `dm' before Org can parse it."
@@ -181,13 +167,10 @@ Each rule is a vector [KEY TEMPLATE SCOPE], where SCOPE is `text',
              (type (org-element-type elem)))
         (cond
          ((and (eq type 'paragraph) (tau-math-aas--empty-display-p)) 'math)
-         ((and (memq type '(latex-fragment latex-environment))
+         ((and (tau-math-aas-org-fragment-p elem)
                (< (org-element-property :begin elem) (point)
                   (- (org-element-property :end elem)
-                     (or (org-element-property :post-blank elem) 0)))
-               (or (eq type 'latex-environment)
-                   (string-match-p (rx bos (or "\\(" "\\[" "$"))
-                                   (org-element-property :value elem))))
+                     (or (org-element-property :post-blank elem) 0))))
           'math)
          ((or (memq type '(src-block inline-src-block example-block export-block
                            code verbatim link keyword node-property comment
@@ -266,7 +249,7 @@ Each rule is a vector [KEY TEMPLATE SCOPE], where SCOPE is `text',
       (save-match-data
         (let* ((start (point))
                (eol (line-end-position))
-               (close (when (re-search-forward (rx (or "\\)" "\\]" "$$" "$")) eol t)
+               (close (when (re-search-forward (rx (or "\\)" "\\]")) eol t)
                         (point))))
           (goto-char start)
           (cond

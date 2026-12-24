@@ -21,8 +21,8 @@
 (require 'quail)
 
 (declare-function org-element-context "org-element" (&optional element))
-(declare-function texmathp "ext:texmathp" ())
-(declare-function tau-math-aas--in-math-p "tau-math-aas" ())
+(autoload 'tau-math-aas--in-math-p "tau-math-aas")
+(autoload 'tau-math-aas-org-fragment-p "tau-math-aas")
 (declare-function tau-math-aas--empty-display-p "tau-math-aas" ())
 
 (defgroup chinese-tiger nil
@@ -74,7 +74,9 @@ jumping past `\\)' or `~code~' on the same line immediately exits."
   (when (and (derived-mode-p 'org-mode)
              (fboundp 'org-element-context))
     (let ((elem (chinese-tiger--org-context)))
-      (when (memq (org-element-type elem) types)
+      (when (and (memq (org-element-type elem) types)
+                 (or (not (eq (org-element-type elem) 'latex-fragment))
+                     (tau-math-aas-org-fragment-p elem)))
         (let* ((beg (org-element-property :begin elem))
                (raw-end (- (org-element-property :end elem)
                            (or (org-element-property :post-blank elem) 0)))
@@ -93,11 +95,9 @@ jumping past `\\)' or `~code~' on the same line immediately exits."
       (or
        ;; Continue English seamlessly right after an ASCII letter (e.g. `Emacs').
        (and prev (or (<= ?a prev ?z) (<= ?A prev ?Z)))
-       ;; Share the snippet mode's built-in LaTeX support when active.
+       ;; Use the same math delimiters as snippet expansion.
        (and (derived-mode-p 'tex-mode 'latex-mode 'LaTeX-mode)
-            (if (bound-and-true-p tau-math-aas-mode)
-                (tau-math-aas--in-math-p)
-              (and (fboundp 'texmathp) (texmathp))))
+            (tau-math-aas--in-math-p))
        ;; Inside Org LaTeX math, source blocks, inline code/verbatim, links,
        ;; keywords, or properties (strictly inside, excluding `:post-blank').
        (and (derived-mode-p 'org-mode)
@@ -107,7 +107,7 @@ jumping past `\\)' or `~code~' on the same line immediately exits."
                   (beginning-of-line)
                   (looking-at-p "[ \t]*\\(?:#\\+\\|:[A-Za-z0-9_-]+:\\)"))
                 (chinese-tiger--org-strictly-inside-p
-                 '(latex-fragment latex-environment src-block inline-src-block
+                 '(latex-fragment src-block inline-src-block
                                   code verbatim link
                                   keyword node-property example-block
                                   export-block fixed-width))))
