@@ -60,6 +60,17 @@
   (lambda (limit)
     (tau--org-latex-match regexp limit)))
 
+(defun tau--org-empty-display-face ()
+  "Fontify an empty display template in Org prose until it has content."
+  ;; Org skips fragments containing a blank line.  Mark both delimiters
+  ;; and the blank line together so the first edit refontifies all three.
+  (save-excursion
+    (save-match-data
+      (goto-char (match-beginning 0))
+      (when (and (not (eq (char-before) ?\\))
+                 (eq (org-element-type (org-element-context)) 'paragraph))
+        '(face org-latex-and-related font-lock-multiline t)))))
+
 (defvar tau--org-latex-font-lock-keywords nil
   "Cached font-lock rules for layered LaTeX highlighting in Org buffers.")
 
@@ -99,7 +110,9 @@
       ;; Order matters: all rules use `prepend' so `org-latex-and-related' stays
       ;; in the face list for subsequent rules, while later rules take priority.
       (setq tau--org-latex-font-lock-keywords
-            `((,(tau--org-latex-matcher "\\\\[A-Za-z]+")
+            `((,(rx "\\[\n" (* blank) "\n" (* blank) "\\]")
+               0 (tau--org-empty-display-face) prepend)
+              (,(tau--org-latex-matcher "\\\\[A-Za-z]+")
                0 'tau-org-latex-command-face prepend)
               (,(tau--org-latex-matcher symbol-re)
                0 'tau-org-latex-symbol-face prepend)
@@ -110,7 +123,12 @@
               (,(tau--org-latex-matcher "[][{}()]")
                0 'tau-org-latex-brace-face prepend)
               (,(tau--org-latex-matcher "\\\\[][()\\\\]\\|&")
-               0 'tau-org-latex-delim-face prepend)
+               ;; Text typed just past a closer belongs to the prose again.
+               0 (if (memq (char-before (match-end 0)) '(?\] ?\)))
+                     '(face tau-org-latex-delim-face
+                            rear-nonsticky (face font-lock-multiline))
+                   'tau-org-latex-delim-face)
+               prepend)
               (,(tau--org-latex-matcher "[=_+<>*/^-]")
                0 'tau-org-latex-operator-face prepend)
               (,(tau--org-latex-matcher "\\<[0-9]+\\(?:\\.[0-9]+\\)?\\>")
@@ -206,19 +224,76 @@
 
 (defvar org-preview-latex-default-process)
 (defvar org-preview-latex-process-alist)
+(defvar org-format-latex-header)
+(defvar org-latex-preview-preamble)
 (defvar org-latex-preview-process-default)
 (defvar org-latex-preview-process-alist)
 (defvar org-latex-preview-mode-display-live)
 (defvar org-latex-preview-mode-update-delay)
 (autoload 'tau-math-aas-org-fragment-p "tau-math-aas")
 (declare-function org-add-props "org-macs" (string plist &rest props))
+(declare-function org-element-cache-refresh "org-element" (pos))
 (declare-function org-element-context "org-element" (&optional element))
 (declare-function org-element-copy "org-element-ast" (datum &optional keep-contents))
 (declare-function org-element-put-property "org-element-ast" (node property value))
 (declare-function org-element-type "org-element-ast" (node &optional anonymous))
 (declare-function org-element--property "org-element-ast")
+(declare-function org-element--property-idx "org-element-ast" (property))
 (declare-function org-latex-preview "org" (&optional arg))
 (declare-function org-latex-preview-mode "org-latex-preview" (&optional arg))
+
+(defun tau--org-display-minus (parse limit affiliated)
+  "Keep a leading minus in a paired display when calling paragraph PARSE."
+  ;; Org ends a paragraph before a line beginning with "- " or a lone
+  ;; "-".  Only continue across this boundary directly after a display
+  ;; opener, and only if the continuation contains the matching closer.
+  (let ((start (point))
+        (paragraph (funcall parse limit affiliated)))
+    (save-excursion
+      (save-match-data
+        (while-let ((end (org-element-property :contents-end paragraph))
+                    ((< end limit))
+                    ((goto-char end))
+                    ((looking-at-p (rx (* blank) "-" (or blank eol))))
+                    ((save-excursion
+                       (forward-line -1)
+                       (and (re-search-forward (rx "\\[" (* blank) eol) end t)
+                            (>= (match-beginning 0) start)
+                            (not (eq (char-before (match-beginning 0)) ?\\)))))
+                    (tail (funcall parse limit (list end)))
+                    ((re-search-forward (rx "\\" (any "[]"))
+                                        (org-element-property :contents-end tail) t))
+                    ((eq (char-before) ?\])))
+          (dolist (prop '(:contents-end :end :post-blank))
+            (org-element-put-property paragraph prop (org-element-property prop tail))))))
+    paragraph))
+
+(defun tau--org-refresh-display-minus (beg end _old)
+  "Recheck the opener when typing a closer after a cached Org list."
+  (when (and (< beg end) (eq (char-before end) ?\])
+             (eq (char-before (1- end)) ?\\))
+    (save-excursion
+      (save-match-data
+        (goto-char (- end 2))
+        (when (and (re-search-backward (rx (or (seq bol (* blank) eol)
+                                               (seq "\\" (any "[]")))) nil t)
+                   (looking-at-p (rx "\\[" (* blank) "\n" (* blank) "-" (or blank eol))))
+          (org-element-cache-refresh (point)))))))
+
+(with-eval-after-load 'org-element
+  (advice-add 'org-element-paragraph-parser :around #'tau--org-display-minus)
+  ;; Refresh after the cache records the edit, before live preview reads it.
+  (advice-add 'org-element--cache-after-change :after #'tau--org-refresh-display-minus))
+
+(defun tau--org-preview-math-header (header)
+  "Extend preview HEADER without changing document export packages."
+  ;; Keep Org's default AMS packages.  A minimal TeX installation may
+  ;; lack optional packages, which should not break unrelated formulas.
+  (dolist (package '("mathtools" "bm" "mathrsfs" "cancel" "physics") header)
+    (let ((line (format "\\IfFileExists{%s.sty}{\\usepackage{%s}}{}"
+                        package package)))
+      (unless (string-search line header)
+        (setq header (concat header "\n" line))))))
 
 (defun tau--org-latex-preview-uncenter (ov)
   "Remove only the padding we installed on OV, preserving Org diagnostics."
@@ -340,6 +415,9 @@
 (with-eval-after-load 'org
   ;; Org 9.8 creates the overlay directly, without preview hooks.
   (when (fboundp 'org--make-preview-overlay)
+    (with-suppressed-warnings ((obsolete org-format-latex-header))
+      (setq org-format-latex-header
+            (tau--org-preview-math-header org-format-latex-header)))
     (advice-add 'org--latex-preview-region :around #'tau--org-latex-preview-region)
     (advice-add 'org--make-preview-overlay :after #'tau--org-latex-preview-created)))
 
@@ -403,6 +481,8 @@
   (funcall detect beg end old))
 
 (with-eval-after-load 'org-latex-preview
+  (setq org-latex-preview-preamble
+        (tau--org-preview-math-header org-latex-preview-preamble))
   (advice-add 'org-latex-preview--place-from-elements :around
               #'tau--org-latex-preview-math)
   (advice-add 'org-latex-preview-mode--maybe-track-element-here :before-while
