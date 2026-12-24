@@ -222,6 +222,11 @@ Each rule is a vector [KEY TEMPLATE SCOPE], where SCOPE is `text',
           (insert before)
           (let ((target (point)))
             (insert after)
+            ;; Give the empty display its math face before the next key,
+            ;; even when redisplay skips fontification during fast input.
+            (when (and font-lock-mode (derived-mode-p 'org-mode)
+                       (string-prefix-p "\\[" before))
+              (font-lock-ensure beg (point)))
             (goto-char target)))
       (insert template))))
 

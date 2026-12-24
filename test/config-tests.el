@@ -75,6 +75,96 @@
     (should (eobp))
     (should-not (chinese-tiger--auto-english-p))))
 
+(ert-deftest tau-org-dm-immediate-font ()
+  (with-temp-buffer
+    ;; Enable the same incremental fontification used in a visible file.
+    (rename-buffer "tau-dm.org" t)
+    (org-mode)
+    (let ((noninteractive nil)) (font-lock-mode 1))
+    (insert "正文")
+    (font-lock-ensure)
+    (tau-test--type "dm")
+    (should (equal (buffer-string) "正文\\[\n\n\\]"))
+    (should (bolp))
+    (cl-labels ((math-face (pos)
+                  (memq 'org-latex-and-related
+                        (ensure-list (get-text-property pos 'face)))))
+      ;; No manual redisplay or full-buffer refontification after expansion.
+      (should (math-face (point)))
+      (should (get-text-property (point) 'font-lock-multiline))
+      (should-not (math-face 2))
+      (tau-test--type "x")
+      (should (math-face (1- (point))))
+      (font-lock-ensure (line-beginning-position) (line-end-position))
+      (should (math-face (1- (point))))
+      (delete-char -1)
+      (font-lock-ensure (point) (1+ (point)))
+      (should (math-face (point)))
+      (tau-test--type ";a")
+      (font-lock-ensure (line-beginning-position) (line-end-position))
+      (should (memq 'tau-org-latex-symbol-face
+                    (get-text-property (1- (point)) 'face)))
+      (should (tau-math-aas-tab))
+      (tau-test--type "z")
+      (should-not (math-face (1- (point)))))))
+
+(ert-deftest tau-org-display-leading-minus ()
+  (require 'chinese-tiger)
+  (dolist (prefix '("-" "- " "  - " "- x + "))
+    (with-temp-buffer
+      (org-mode)
+      (tau-test--type "dm")
+      (tau-test--type prefix)
+      (should (tau-math-aas--in-math-p))
+      (should (chinese-tiger--auto-english-p))
+      (tau-test--type "ff;a")
+      (should (tau-math-aas-tab))
+      (tau-test--type "x")
+      (should (equal (buffer-string)
+                     (concat "\\[\n" prefix "\\frac{\\alpha}{x}\n\\]")))
+      (should (tau-math-aas-tab))
+      (should (tau-math-aas-tab))
+      (should (eobp))
+      (should-not (tau-math-aas--in-math-p)))))
+
+(ert-deftest tau-org-display-minus-list-boundaries ()
+  (with-temp-buffer
+    (org-mode)
+    (insert "正文\\[\n- x\n\\]\n\\[\n- y\n\\]\n- list\n\n"
+            "\\[\n- unclosed\n\n#+begin_src text\n\\[\n- code\n\\]\n#+end_src\n")
+    (let ((tree (org-element-parse-buffer)))
+      (should (equal (org-element-map tree 'latex-fragment
+                       (lambda (el) (org-element-property :value el)))
+                     '("\\[\n- x\n\\]" "\\[\n- y\n\\]")))
+      (should (= 2 (length (org-element-map tree 'item #'identity)))))))
+
+(ert-deftest tau-org-display-minus-typed-closer ()
+  (with-temp-buffer
+    (org-mode)
+    ;; Before the closer arrives, the input method may have queried and
+    ;; cached the incomplete paragraph and the apparent list separately.
+    (dolist (last-command-event (string-to-list "\\[\n- x\n\\]"))
+      (self-insert-command 1)
+      (org-element-context))
+    (goto-char 2)
+    ;; Electric indentation may indent the closing delimiter.
+    (let ((fragment (org-element-context)))
+      (should (tau-math-aas-org-fragment-p fragment))
+      (should (equal (org-element-property :value fragment) (buffer-string))))))
+
+(ert-deftest tau-org-preview-math-packages ()
+  (require 'org)
+  (require 'org-latex-preview nil t)
+  (let ((header (if (featurep 'org-latex-preview)
+                    org-latex-preview-preamble
+                  org-format-latex-header)))
+    (should (string-search "[DEFAULT-PACKAGES]" header))
+    (dolist (pkg '("mathtools" "bm" "mathrsfs" "cancel" "physics"))
+      (should (string-search (format "\\IfFileExists{%s.sty}{\\usepackage{%s}}{}"
+                                     pkg pkg)
+                             header)))
+    (should (equal header (tau--org-preview-math-header header)))))
+
 (ert-deftest tau-org-protected-text ()
   (dolist (pair '(("#+begin_src text\n" "\n#+end_src\n")
                   ("* " "") ("| " " |") ("~x " "~") ("[[url][x " "]]")))
