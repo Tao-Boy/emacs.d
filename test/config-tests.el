@@ -140,6 +140,53 @@
         (org-latex-preview-center-mode -1)
         (should (equal (overlay-get ov 'before-string) "diagnostic"))))))
 
+(ert-deftest tau-org-preview-window-geometry ()
+  ;; Batch Emacs displays the underlying text in place of the image.
+  ;; Use its width as a stand-in, but let redisplay resolve the actual
+  ;; spacer against a window with asymmetric writing margins.
+  (save-window-excursion
+    (with-temp-buffer
+      (set-window-buffer nil (current-buffer))
+      (insert "\\[123456789012\\]")
+      (let ((ov (make-overlay (point-min) (point-max)))
+            (image '(image :type pbm :data "P1\n4 1\n1 1 1 1\n")))
+        (overlay-put ov 'org-overlay-type 'org-latex-overlay)
+        (overlay-put ov 'display image)
+        (let ((width (car (window-text-pixel-size nil 1 (point-max) t))))
+          (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+            (org-latex-preview-center-mode 1)
+            (dolist (live '(nil t))
+              (when live
+                (overlay-put ov 'display nil)
+                (overlay-put ov 'org-view-text t)
+                (overlay-put ov 'org-preview-image image)
+                (overlay-put ov 'after-string
+                             (concat "\n" (propertize (buffer-string) 'display image)))
+                (tau--org-latex-preview-center ov))
+              (dolist (margins '((6 10) (3 5)))
+                (apply #'set-window-margins nil margins)
+                (let ((right (car (window-text-pixel-size nil 1 (point-max) t))))
+                  (should (<= (abs (- (* 2 right) width (window-body-width nil t))) 1)))
+                ;; Repeated updates must not include the old pad in the width.
+                (run-hooks 'text-scale-mode-hook)))))))))
+
+(ert-deftest tau-org-preview-display-box ()
+  (pcase-dolist (`(,text ,compact)
+                 '(("\\[\\sin x\\cos y = 1\\]" "\\(\\displaystyle \\sin x\\cos y = 1\\)")
+                   ("\\[x\\tag{1}\\]" nil)
+                   ("\\[\\begin{split}a&=b\\end{split}\\]" nil)
+                   ("\\[ \\]" nil)
+                   ("\\(x\\)" nil)))
+    (with-temp-buffer
+      (org-mode)
+      (insert text)
+      (goto-char 2)
+      (let* ((element (org-element-context))
+             (preview (tau--org-latex-preview-compact element)))
+        (should (equal (org-element-property :value preview) (or compact text)))
+        (should (equal (org-element-property :value element) text))
+        (should (equal (buffer-string) text))))))
+
 (defun tau-test--check-preview (ov block &optional live)
   "Check OV's alignment for BLOCK or inline math, optionally while LIVE."
   (let ((string (overlay-get ov (if live 'after-string 'before-string)))
@@ -205,7 +252,10 @@
         (org-latex-preview)
         (should-not rendered)
         (org-latex-preview '(16))
-        (should (equal (nreverse rendered) '("\\(a\\)" "\\[\nb\n\\]")))))))
+        (should (equal (nreverse rendered)
+                       (list "\\(a\\)" (if (fboundp 'org--make-preview-overlay)
+                                          "\\[\nb\n\\]"
+                                        "\\(\\displaystyle \nb\n\\)"))))))))
 
 (ert-deftest tau-org-display-preview-trigger ()
   (dolist (input '("dm" "\\[\nx\n\\]"))
@@ -233,7 +283,10 @@
               (when (equal input "dm") (should (tau-math-aas-tab)))
               (should (memq #'tau--org-latex-preview-on-close post-command-hook))
               (tau--org-latex-preview-on-close)))
-          (should (equal preview "\\[\nx\n\\]")))))))
+          (should (equal (buffer-string) "\\[\nx\n\\]"))
+          (should (equal preview (if (bound-and-true-p org-latex-preview-mode)
+                                     "\\(\\displaystyle \nx\n\\)"
+                                   "\\[\nx\n\\]"))))))))
 
 (ert-deftest tau-org-preview-background-update ()
   (skip-unless (require 'org-latex-preview nil t))
