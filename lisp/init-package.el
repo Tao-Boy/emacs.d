@@ -3,6 +3,7 @@
 ;;; Code:
 
 (setq use-package-always-ensure nil
+      package-check-signature nil
       use-package-compute-statistics init-file-debug
       use-package-enable-imenu-support t)
 
