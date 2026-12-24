@@ -211,7 +211,10 @@
 (defvar org-latex-preview-mode-display-live)
 (defvar org-latex-preview-mode-update-delay)
 (autoload 'tau-math-aas-org-fragment-p "tau-math-aas")
+(declare-function org-add-props "org-macs" (string plist &rest props))
 (declare-function org-element-context "org-element" (&optional element))
+(declare-function org-element-copy "org-element-ast" (datum &optional keep-contents))
+(declare-function org-element-put-property "org-element-ast" (node property value))
 (declare-function org-element-type "org-element-ast" (node &optional anonymous))
 (declare-function org-element--property "org-element-ast")
 (declare-function org-latex-preview "org" (&optional arg))
@@ -233,6 +236,23 @@
       (goto-char (overlay-start ov))
       (looking-at-p (rx (* blank) "\\[")))))
 
+(defun tau--org-latex-preview-alignment (ov img live-string)
+  "Return an alignment target for OV's IMG or its LIVE-STRING."
+  ;; Org scales images in em units.  Measuring the image in the spacer's
+  ;; face can give a different width from the one in the actual overlay.
+  ;; Measure before adding padding.  Redisplay resolves center per window.
+  (with-current-buffer (overlay-buffer ov)
+    (if-let* ((win (get-buffer-window (current-buffer) t))
+              ((display-graphic-p (window-frame win)))
+              (width (if live-string
+                         (string-pixel-width live-string (current-buffer))
+                       (car (window-text-pixel-size
+                             win (overlay-start ov) (overlay-end ov) t))))
+              ((> width 0)))
+        `(- center (,(floor width 2)))
+      ;; Async previews may finish while their buffer has no window.
+      `(- center (0.5 . ,img)))))
+
 (defun tau--org-latex-preview-center (ov)
   "Center the image in OV without moving the LaTeX source during editing."
   (when-let* ((buf (overlay-buffer ov))
@@ -250,20 +270,18 @@
                                                      'display original)))
                    (null original))
                  (with-current-buffer buf (tau--org-latex-display-math-p ov)))
-        ;; As for Org image links, redisplay resolves the center per window.
         ;; Org updates the last character of its live string in place.  Keep
         ;; that string intact and rebuild our copy on each update.
-        (let* ((align `(space :align-to (- center (0.5 . ,img))))
-               (pad (propertize " " 'face 'default 'display align))
+        (let* ((align (tau--org-latex-preview-alignment ov img (and live original)))
+               (pad (propertize " " 'face 'default 'display `(space :align-to ,align)))
                (padded (if live
                            (concat "\n" pad (string-remove-prefix "\n" original))
                          pad)))
           (overlay-put ov 'tau-centering (list prop padded original))
           (overlay-put ov prop padded))))))
 
-(define-minor-mode org-latex-preview-center-mode
-  "Center display equations while previewing them in this buffer."
-  :global nil
+(defun tau--org-latex-preview-recenter ()
+  "Refresh the padding of existing previews after a scale or mode change."
   (save-restriction
     (widen)
     (dolist (ov (overlays-in (point-min) (point-max)))
@@ -271,6 +289,14 @@
         (if org-latex-preview-center-mode
             (tau--org-latex-preview-center ov)
           (tau--org-latex-preview-uncenter ov))))))
+
+(define-minor-mode org-latex-preview-center-mode
+  "Center display equations while previewing them in this buffer."
+  :global nil
+  (if org-latex-preview-center-mode
+      (add-hook 'text-scale-mode-hook #'tau--org-latex-preview-recenter nil t)
+    (remove-hook 'text-scale-mode-hook #'tau--org-latex-preview-recenter t))
+  (tau--org-latex-preview-recenter))
 
 (defun tau--org-latex-preview-created (beg _end &rest _)
   "Center the preview just created at BEG by bundled Org."
@@ -334,10 +360,29 @@
           (add-hook 'post-command-hook #'tau--org-latex-preview-on-close nil t))
         (org-latex-preview-center-mode 1)))))
 
+(defun tau--org-latex-preview-compact (element)
+  "Give Org's preview.sty renderer a tight box for display math in ELEMENT."
+  ;; A regular display occupies the entire TeX line.  Keep display style
+  ;; but typeset just the formula, without changing Org's cached syntax
+  ;; tree, the source text, or the value used for export.  Keep a real
+  ;; display for constructs that require one, e.g. equation tags.
+  (if-let* ((value (org-element-property :value element))
+            ((string-prefix-p "\\[" value))
+            ((string-suffix-p "\\]" value))
+            (body (substring value 2 -2))
+            ((not (string-blank-p body)))
+            ((not (string-match-p
+                   (rx "\\" (or (seq (or "tag" "eqno" "leqno") word-end)
+                                "begin{split}"))
+                   body))))
+      (org-element-put-property (org-element-copy element) :value
+                                (concat "\\(\\displaystyle " body "\\)"))
+    element))
+
 (defun tau--org-latex-preview-math (place process elements)
   "Ask Org to PLACE only supported math ELEMENTS using PROCESS."
   (when-let* ((math (seq-filter #'tau-math-aas-org-fragment-p elements)))
-    (funcall place process math)))
+    (funcall place process (mapcar #'tau--org-latex-preview-compact math))))
 
 (defun tau--org-latex-preview-track-p (type _pos)
   "Track explicit math fragments but skip standalone LaTeX environments."
