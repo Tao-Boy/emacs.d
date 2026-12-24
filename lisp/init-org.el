@@ -109,7 +109,7 @@
                1 'tau-org-latex-command-face prepend)
               (,(tau--org-latex-matcher "[][{}()]")
                0 'tau-org-latex-brace-face prepend)
-              (,(tau--org-latex-matcher "\\\\[][()\\\\]\\|\\$\\|&")
+              (,(tau--org-latex-matcher "\\\\[][()\\\\]\\|&")
                0 'tau-org-latex-delim-face prepend)
               (,(tau--org-latex-matcher "[=_+<>*/^-]")
                0 'tau-org-latex-operator-face prepend)
@@ -120,6 +120,9 @@
     (font-lock-flush)))
 
 ;;;; Org
+
+(defvar org-format-latex-options)
+(defvar org-highlight-latex-matchers)
 
 (use-package org
   :ensure nil
@@ -186,60 +189,81 @@
   ;; displayed as α and x_{i} is not raised; fragments are layered-colored.
   ;; `org-use-sub-superscripts' set to {} means only x_{i} is a subscript
   ;; on export, so identifiers such as wave_function or R_s stay plain text.
-  (org-highlight-latex-and-related '(latex script entities))
+  (org-highlight-latex-and-related '(latex))
   (org-pretty-entities nil)
   (org-use-sub-superscripts '{})
   :config
+  ;; Bundled Org reads the matchers from the legacy options plist.
+  (let ((matchers '("\\(" "\\[")))
+    (if (fboundp 'org--make-preview-overlay)
+        (setq org-format-latex-options
+              (plist-put (copy-sequence org-format-latex-options) :matchers matchers))
+      (setq org-highlight-latex-matchers matchers)))
   ;; Register the built-in id link type for existing [[id:UUID]] links.
   (require 'org-id))
 
-;;;; New async/live LaTeX preview engine (Org gnu-devel / 10.0)
+;;;; LaTeX previews (bundled Org and the async/live preview engine)
 
+(defvar org-preview-latex-default-process)
+(defvar org-preview-latex-process-alist)
 (defvar org-latex-preview-process-default)
 (defvar org-latex-preview-process-alist)
 (defvar org-latex-preview-mode-display-live)
 (defvar org-latex-preview-mode-update-delay)
+(autoload 'tau-math-aas-org-fragment-p "tau-math-aas")
+(declare-function org-element-context "org-element" (&optional element))
+(declare-function org-element-type "org-element-ast" (node &optional anonymous))
+(declare-function org-element--property "org-element-ast")
+(declare-function org-latex-preview "org" (&optional arg))
 (declare-function org-latex-preview-mode "org-latex-preview" (&optional arg))
 
 (defun tau--org-latex-preview-uncenter (ov)
   "Remove only the padding we installed on OV, preserving Org diagnostics."
-  (when (and (overlay-get ov 'tau-centering)
-             (eq (overlay-get ov 'before-string) (overlay-get ov 'tau-centering)))
-    (overlay-put ov 'before-string nil))
-  (overlay-put ov 'tau-centering nil))
+  (pcase (overlay-get ov 'tau-centering)
+    (`(,prop ,padded ,original)
+     (when (eq (overlay-get ov prop) padded)
+       (overlay-put ov prop original))
+     (overlay-put ov 'tau-centering nil))))
+
+(defun tau--org-latex-display-math-p (ov)
+  "Return non-nil if OV starts with a display math delimiter."
+  (save-excursion
+    (save-restriction
+      (widen)
+      (goto-char (overlay-start ov))
+      (looking-at-p (rx (* blank) "\\[")))))
 
 (defun tau--org-latex-preview-center (ov)
-  "Center displayed equations in OV using redisplay-relative dimensions."
-  (tau--org-latex-preview-uncenter ov)
+  "Center the image in OV without moving the LaTeX source during editing."
   (when-let* ((buf (overlay-buffer ov))
-              (img (overlay-get ov 'display))
-              ((not (overlay-get ov 'before-string))))
-    (with-current-buffer buf
-      (save-excursion
-        (save-restriction
-          (widen)
-          (goto-char (overlay-start ov))
-          (when (looking-at-p (rx (* blank) (or "\\[" "$$" "\\begin{")))
-            ;; Redisplay recomputes this for each window, including after
-            ;; splits and text scaling.  No frame-wide overlay scans.
-            (let ((pad (propertize " " 'face 'default
-                                   'display `(space :align-to
-                                                    (- (0.5 . text) (0.5 . ,img))))))
-              (overlay-put ov 'tau-centering pad)
-              (overlay-put ov 'before-string pad))))))))
+              ((buffer-local-value 'org-latex-preview-center-mode buf)))
+    (tau--org-latex-preview-uncenter ov)
+    (let* ((display (overlay-get ov 'display))
+           (live (and (not display) (overlay-get ov 'org-view-text)))
+           (prop (if live 'after-string 'before-string))
+           (original (overlay-get ov prop))
+           (img (if live (overlay-get ov 'org-preview-image) display)))
+      (when (and (eq (car-safe img) 'image)
+                 (if live
+                     (and (stringp original) (> (length original) 0)
+                          (eq img (get-text-property (1- (length original))
+                                                     'display original)))
+                   (null original))
+                 (with-current-buffer buf (tau--org-latex-display-math-p ov)))
+        ;; As for Org image links, redisplay resolves the center per window.
+        ;; Org updates the last character of its live string in place.  Keep
+        ;; that string intact and rebuild our copy on each update.
+        (let* ((align `(space :align-to (- center (0.5 . ,img))))
+               (pad (propertize " " 'face 'default 'display align))
+               (padded (if live
+                           (concat "\n" pad (string-remove-prefix "\n" original))
+                         pad)))
+          (overlay-put ov 'tau-centering (list prop padded original))
+          (overlay-put ov prop padded))))))
 
 (define-minor-mode org-latex-preview-center-mode
   "Center display equations while previewing them in this buffer."
   :global nil
-  (dolist (binding '((org-latex-preview-overlay-open-functions
-                      . tau--org-latex-preview-uncenter)
-                     (org-latex-preview-overlay-close-functions
-                      . tau--org-latex-preview-center)
-                     (org-latex-preview-overlay-update-functions
-                      . tau--org-latex-preview-center)))
-    (if org-latex-preview-center-mode
-        (add-hook (car binding) (cdr binding) t t)
-      (remove-hook (car binding) (cdr binding) t)))
   (save-restriction
     (widen)
     (dolist (ov (overlays-in (point-min) (point-max)))
@@ -248,19 +272,104 @@
             (tau--org-latex-preview-center ov)
           (tau--org-latex-preview-uncenter ov))))))
 
+(defun tau--org-latex-preview-created (beg _end &rest _)
+  "Center the preview just created at BEG by bundled Org."
+  (when org-latex-preview-center-mode
+    (dolist (ov (overlays-at beg))
+      (when (eq (overlay-get ov 'org-overlay-type) 'org-latex-overlay)
+        (tau--org-latex-preview-center ov)))))
+
+(defun tau--org-latex-preview-region (preview beg end)
+  "Pass only explicit math fragments in BEG..END to bundled Org's PREVIEW."
+  ;; Org 9.8 hard-codes its own search in `org-format-latex'.  Restrict
+  ;; buffer previews here so that exporting still uses Org's normal parser.
+  (save-excursion
+    (goto-char beg)
+    (while (and (< (point) end) (re-search-forward (rx (or "\\(" "\\[")) end t))
+      (let ((start (match-beginning 0))
+            (elem (org-element-context)))
+        (when (and (tau-math-aas-org-fragment-p elem)
+                   (= start (org-element-property :begin elem)))
+          (goto-char (- (org-element-property :end elem)
+                        (org-element-property :post-blank elem)))
+          (funcall preview start (point)))))))
+
+(defun tau--org-latex-preview-on-close ()
+  "Preview a completed formula after typing its closer or jumping past it."
+  (when (and (memq this-command '(org-self-insert-command self-insert-command
+                                  org-cycle tau-math-aas-tab))
+             (memq (char-before) '(?\) ?\]))
+             (eq (char-before (1- (point))) ?\\)
+             (not (bound-and-true-p untrusted-content)))
+    (save-excursion
+      (backward-char)
+      (let ((elem (org-element-context)))
+        (when (and (tau-math-aas-org-fragment-p elem)
+                   (not (eq (get-char-property (point) 'org-overlay-type)
+                            'org-latex-overlay))
+                   (string-match-p (rx (not (any " \t\r\n")))
+                                   (substring (org-element-property :value elem) 2 -2)))
+          (org-latex-preview))))))
+
+(with-eval-after-load 'org
+  ;; Org 9.8 creates the overlay directly, without preview hooks.
+  (when (fboundp 'org--make-preview-overlay)
+    (advice-add 'org--latex-preview-region :around #'tau--org-latex-preview-region)
+    (advice-add 'org--make-preview-overlay :after #'tau--org-latex-preview-created)))
+
 (defun tau--org-enable-preview ()
-  "Enable live previews only on displays with a usable TeX toolchain."
-  (when (and (display-images-p)
-             (require 'org-latex-preview nil t)
-             (fboundp 'org-latex-preview-mode))
-    (when-let* ((process (alist-get org-latex-preview-process-default
-                                    org-latex-preview-process-alist))
-                (programs (plist-get process :programs))
-                ((seq-every-p #'executable-find programs)))
-      (org-latex-preview-mode 1)
-      (org-latex-preview-center-mode 1))))
+  "Enable centering and available live previews with a usable TeX toolchain."
+  (when (display-images-p)
+    (let* ((live (and (require 'org-latex-preview nil t)
+                      (fboundp 'org-latex-preview-mode)))
+           (process (if live
+                        (alist-get org-latex-preview-process-default
+                                   org-latex-preview-process-alist)
+                      (alist-get org-preview-latex-default-process
+                                 org-preview-latex-process-alist)))
+           (programs (plist-get process :programs)))
+      (when (and programs (seq-every-p #'executable-find programs))
+        (if live
+            (org-latex-preview-mode 1)
+          (add-hook 'post-command-hook #'tau--org-latex-preview-on-close nil t))
+        (org-latex-preview-center-mode 1)))))
+
+(defun tau--org-latex-preview-math (place process elements)
+  "Ask Org to PLACE only supported math ELEMENTS using PROCESS."
+  (when-let* ((math (seq-filter #'tau-math-aas-org-fragment-p elements)))
+    (funcall place process math)))
+
+(defun tau--org-latex-preview-track-p (type _pos)
+  "Track explicit math fragments but skip standalone LaTeX environments."
+  (eq type 'latex-fragment))
+
+(defun tau--org-latex-preview-detect (detect beg end old)
+  "Let DETECT see the opening delimiter when filling a blank display line."
+  ;; The empty line in the dm template splits the paragraph.  Org cannot
+  ;; parse the pair until the first edit, which contains no delimiter.
+  (when (and (< beg end) (memq (char-before beg) '(?\n ?\s ?\t)))
+    (save-excursion
+      (goto-char beg)
+      (skip-chars-backward " \t")
+      (when (and (>= (- (point) (point-min)) 3)
+                 (equal (buffer-substring-no-properties (- (point) 3) (point))
+                        "\\[\n"))
+        (setq beg (- (point) 3)))))
+  (funcall detect beg end old))
 
 (with-eval-after-load 'org-latex-preview
+  (advice-add 'org-latex-preview--place-from-elements :around
+              #'tau--org-latex-preview-math)
+  (advice-add 'org-latex-preview-mode--maybe-track-element-here :before-while
+              #'tau--org-latex-preview-track-p)
+  (advice-add 'org-latex-preview-mode--detect-fragments-in-change :around
+              #'tau--org-latex-preview-detect)
+  ;; Async callbacks can run outside the overlay's buffer.  Check its
+  ;; buffer-local mode in the callback, after Org has updated the image.
+  (dolist (hook '(org-latex-preview-overlay-open-functions
+                  org-latex-preview-overlay-close-functions
+                  org-latex-preview-overlay-update-functions))
+    (add-hook hook #'tau--org-latex-preview-center 90))
   (setq org-latex-preview-mode-display-live t
         org-latex-preview-mode-update-delay 0.25))
 
