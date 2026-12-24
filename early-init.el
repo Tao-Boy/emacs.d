@@ -14,14 +14,9 @@
 
 ;;;; Garbage collection
 
-;; Postpone GC for the whole of startup; `init-basic' installs the
-;; run-time policy afterwards.  Batch jobs (byte-compilation, scripts)
-;; run before `emacs-startup-hook', so they get a large but finite
-;; threshold instead of an unbounded one.
-(setq gc-cons-threshold (if noninteractive
-                            (* 128 1024 1024)
-                          most-positive-fixnum)
-      gc-cons-percentage 1.0)
+;; Keep a finite bound even if startup is interrupted before init-basic.
+(setq gc-cons-threshold (* 128 1024 1024)
+      gc-cons-percentage 0.2)
 
 ;;;; Startup-only I/O shortcuts
 
@@ -35,8 +30,8 @@
 (unless (or (daemonp) noninteractive init-file-debug)
   (let ((saved file-name-handler-alist))
     (setq file-name-handler-alist
-          (unless (locate-file-internal "calc-loaddefs.el" load-path)
-            (list (rassq 'jka-compr-handler saved))))
+          (when-let* ((gzip (rassq 'jka-compr-handler saved)))
+            (list gzip)))
     (add-hook 'after-init-hook
               (lambda ()
                 (setq file-name-handler-alist
@@ -48,8 +43,9 @@
 ;; The filter calls `regexp-opt', which is not preloaded: load it first,
 ;; or autoloading it from inside the filter recurses until
 ;; `max-lisp-eval-depth' is exceeded.
-(require 'regexp-opt)
-(setq load-path-filter-function #'load-path-filter-cache-directory-files)
+(when (fboundp 'load-path-filter-cache-directory-files)
+  (require 'regexp-opt)
+  (setq load-path-filter-function #'load-path-filter-cache-directory-files))
 
 ;;;; Packages
 

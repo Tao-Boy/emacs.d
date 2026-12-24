@@ -3,9 +3,8 @@
 ;;; Commentary:
 
 ;; Org loads on first use: visiting an Org file, capture or agenda.
-;; Uses the `gnu-devel' development snapshot for the reworked async/live
-;; `org-latex-preview' engine.  Notes use standard Org headings and
-;; file/id links, with no extra note-management package.
+;; Use bundled Org offline or the pinned development version for live
+;; previews.  Notes use standard Org headings and file/id links.
 
 ;;; Code:
 
@@ -120,10 +119,10 @@
   (when font-lock-mode
     (font-lock-flush)))
 
-;;;; Org (gnu-devel)
+;;;; Org
 
 (use-package org
-  :ensure t
+  :ensure nil
   :defer t
   :bind (("C-c l" . org-store-link)
          ("C-c c" . org-capture)
@@ -196,88 +195,76 @@
 
 ;;;; New async/live LaTeX preview engine (Org gnu-devel / 10.0)
 
+(defvar org-latex-preview-process-default)
+(defvar org-latex-preview-process-alist)
+(defvar org-latex-preview-mode-display-live)
+(defvar org-latex-preview-mode-update-delay)
+(declare-function org-latex-preview-mode "org-latex-preview" (&optional arg))
+
 (defun tau--org-latex-preview-uncenter (ov)
-  "Remove centering padding while editing the preview overlay OV."
-  (overlay-put ov 'before-string nil))
+  "Remove only the padding we installed on OV, preserving Org diagnostics."
+  (when (and (overlay-get ov 'tau-centering)
+             (eq (overlay-get ov 'before-string) (overlay-get ov 'tau-centering)))
+    (overlay-put ov 'before-string nil))
+  (overlay-put ov 'tau-centering nil))
 
 (defun tau--org-latex-preview-center (ov)
-  "Center display-math preview overlay OV (`\\[', `$$' and LaTeX environments)."
-  (save-excursion
-    (goto-char (overlay-start ov))
-    (when-let* ((elem (org-element-context))
-                ((or (eq (org-element-type elem) 'latex-environment)
-                     (string-match-p "^\\(?:\\\\\\[\\|\\$\\$\\)"
-                                     (org-element-property :value elem))))
-                (img (overlay-get ov 'display))
-                (prop `(space :align-to (- (0.5 . text) (0.5 . ,img))))
-                (justify (propertize " " 'display prop 'face 'default)))
-      (overlay-put ov 'justify justify)
-      (overlay-put ov 'before-string justify))))
+  "Center displayed equations in OV using redisplay-relative dimensions."
+  (tau--org-latex-preview-uncenter ov)
+  (when-let* ((buf (overlay-buffer ov))
+              (img (overlay-get ov 'display))
+              ((not (overlay-get ov 'before-string))))
+    (with-current-buffer buf
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char (overlay-start ov))
+          (when (looking-at-p (rx (* blank) (or "\\[" "$$" "\\begin{")))
+            ;; Redisplay recomputes this for each window, including after
+            ;; splits and text scaling.  No frame-wide overlay scans.
+            (let ((pad (propertize " " 'face 'default
+                                   'display `(space :align-to
+                                                    (- (0.5 . text) (0.5 . ,img))))))
+              (overlay-put ov 'tau-centering pad)
+              (overlay-put ov 'before-string pad))))))))
 
-(defun tau--org-latex-preview-recenter (ov)
-  "Recompute or restore centering padding on the preview overlay OV."
-  (or (tau--org-latex-preview-center ov)
-      (when-let* ((justify (overlay-get ov 'justify)))
-        (overlay-put ov 'before-string justify))))
-
-(defun tau--org-latex-preview-recenter-buffer (&optional buffer)
-  "Refresh centering on all display-math preview overlays in BUFFER."
-  (with-current-buffer (or buffer (current-buffer))
+(define-minor-mode org-latex-preview-center-mode
+  "Center display equations while previewing them in this buffer."
+  :global nil
+  (dolist (binding '((org-latex-preview-overlay-open-functions
+                      . tau--org-latex-preview-uncenter)
+                     (org-latex-preview-overlay-close-functions
+                      . tau--org-latex-preview-center)
+                     (org-latex-preview-overlay-update-functions
+                      . tau--org-latex-preview-center)))
+    (if org-latex-preview-center-mode
+        (add-hook (car binding) (cdr binding) t t)
+      (remove-hook (car binding) (cdr binding) t)))
+  (save-restriction
+    (widen)
     (dolist (ov (overlays-in (point-min) (point-max)))
       (when (eq (overlay-get ov 'org-overlay-type) 'org-latex-overlay)
         (if org-latex-preview-center-mode
-            (when (overlay-get ov 'display)
-              (tau--org-latex-preview-center ov))
+            (tau--org-latex-preview-center ov)
           (tau--org-latex-preview-uncenter ov))))))
 
-(defun tau--org-latex-preview-recenter-frame (frame)
-  "Refresh display-math centering for Org buffers shown in FRAME."
-  (let (seen)
-    (dolist (win (window-list frame 'no-minibuf))
-      (let ((buf (window-buffer win)))
-        (when (and (not (memq buf seen))
-                   (buffer-local-value 'org-latex-preview-center-mode buf))
-          (push buf seen)
-          (tau--org-latex-preview-recenter-buffer buf))))))
+(defun tau--org-enable-preview ()
+  "Enable live previews only on displays with a usable TeX toolchain."
+  (when (and (display-images-p)
+             (require 'org-latex-preview nil t)
+             (fboundp 'org-latex-preview-mode))
+    (when-let* ((process (alist-get org-latex-preview-process-default
+                                    org-latex-preview-process-alist))
+                (programs (plist-get process :programs))
+                ((seq-every-p #'executable-find programs)))
+      (org-latex-preview-mode 1)
+      (org-latex-preview-center-mode 1))))
 
-(define-minor-mode org-latex-preview-center-mode
-  "Center display-math equations previewed with `org-latex-preview'."
-  :global nil
-  (if org-latex-preview-center-mode
-      (progn
-        (add-hook 'org-latex-preview-overlay-open-functions
-                  #'tau--org-latex-preview-uncenter nil :local)
-        (add-hook 'org-latex-preview-overlay-close-functions
-                  #'tau--org-latex-preview-recenter nil :local)
-        (add-hook 'org-latex-preview-overlay-update-functions
-                  #'tau--org-latex-preview-center nil :local)
-        (add-hook 'text-scale-mode-hook
-                  #'tau--org-latex-preview-recenter-buffer nil :local)
-        (add-hook 'window-size-change-functions
-                  #'tau--org-latex-preview-recenter-frame))
-    (remove-hook 'org-latex-preview-overlay-open-functions
-                 #'tau--org-latex-preview-uncenter :local)
-    (remove-hook 'org-latex-preview-overlay-close-functions
-                 #'tau--org-latex-preview-recenter :local)
-    (remove-hook 'org-latex-preview-overlay-update-functions
-                 #'tau--org-latex-preview-center :local)
-    (remove-hook 'text-scale-mode-hook
-                 #'tau--org-latex-preview-recenter-buffer :local))
-  (tau--org-latex-preview-recenter-buffer))
+(with-eval-after-load 'org-latex-preview
+  (setq org-latex-preview-mode-display-live t
+        org-latex-preview-mode-update-delay 0.25))
 
-(use-package org-latex-preview
-  :ensure nil
-  :when (locate-library "org-latex-preview")
-  :after org
-  :hook ((org-mode . org-latex-preview-mode)
-         (org-mode . org-latex-preview-center-mode))
-  :custom
-  (org-latex-preview-mode-display-live t)
-  (org-latex-preview-mode-update-delay 0.25)
-  :config
-  ;; SVG previews stay sharp on HiDPI displays and match theme colors.
-  (when (executable-find "dvisvgm")
-    (setq org-latex-preview-process-default 'dvisvgm)))
+(add-hook 'org-mode-hook #'tau--org-enable-preview)
 
 (use-package tau-org-pretty
   :ensure nil

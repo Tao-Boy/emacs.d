@@ -30,6 +30,9 @@
 (defvar tau-dict--db nil
   "Cached read-only SQLite handle for `tau-dict-db-file'.")
 
+(defvar tau-dict--db-path nil
+  "Absolute path of the database currently open in `tau-dict--db'.")
+
 (defconst tau-dict--tag-names
   '(("zk" . "中考")
     ("gk" . "高考")
@@ -56,17 +59,20 @@
   "Return an open read-only SQLite handle, opening it lazily on first use."
   (unless (and (fboundp 'sqlite-available-p) (sqlite-available-p))
     (user-error "当前 Emacs 未启用内置 SQLite 支持"))
-  (unless (file-readable-p tau-dict-db-file)
-    (user-error "未找到离线词库文件: %s" tau-dict-db-file))
-  (unless (and tau-dict--db (sqlitep tau-dict--db))
-    (setq tau-dict--db (sqlite-open tau-dict-db-file 'readonly)))
+  (let ((path (expand-file-name tau-dict-db-file)))
+    (unless (and tau-dict--db (equal path tau-dict--db-path))
+      (unless (file-readable-p path)
+        (user-error "未找到离线词库文件: %s" path))
+      (tau-dict--close-db)
+      (setq tau-dict--db (sqlite-open path 'readonly)
+            tau-dict--db-path path)))
   tau-dict--db)
 
 (defun tau-dict--close-db ()
   "Close the cached SQLite handle cleanly on Emacs exit."
   (when (and tau-dict--db (sqlitep tau-dict--db))
     (ignore-errors (sqlite-close tau-dict--db))
-    (setq tau-dict--db nil)))
+    (setq tau-dict--db nil tau-dict--db-path nil)))
 
 (add-hook 'kill-emacs-hook #'tau-dict--close-db)
 
@@ -108,12 +114,11 @@ FROM dict WHERE word = ? LIMIT 1"
 (defun tau-dict--query (raw-word)
   "Look up RAW-WORD in ECDICT, resolving lemmas when helpful.
 Returns a plist (:entry ROW :lemma-entry ROW-OR-NIL), or nil if not found."
-  (let* ((db (tau-dict--ensure-db))
-         (word (string-trim raw-word "[^A-Za-z0-9'-]+" "[^A-Za-z0-9'-]+"))
-         (entry (and (not (string-empty-p word))
-                     (tau-dict--select-word db word)))
-         (lemma-name (and (not (string-empty-p word))
-                          (tau-dict--select-lemma db word)))
+  (let* ((word (string-trim (string-replace "’" "'" raw-word)
+                            "[^A-Za-z0-9]+" "[^A-Za-z0-9]+"))
+         (db (unless (string-empty-p word) (tau-dict--ensure-db)))
+         (entry (and db (tau-dict--select-word db word)))
+         (lemma-name (and db (tau-dict--select-lemma db word)))
          (lemma-entry (and lemma-name
                            (not (and entry (string-equal-ignore-case
                                             (nth 0 entry) lemma-name)))
@@ -248,7 +253,12 @@ Returns a plist (:entry ROW :lemma-entry ROW-OR-NIL), or nil if not found."
                   ((use-region-p)
                    (string-trim (buffer-substring-no-properties
                                  (region-beginning) (region-end))))
-                  ((thing-at-point 'word t)))))
+                  ((save-excursion
+                     (skip-chars-backward "A-Za-z0-9'’-")
+                     (let ((start (point)))
+                       (skip-chars-forward "A-Za-z0-9'’-")
+                       (when (< start (point))
+                         (buffer-substring-no-properties start (point)))))))))
     (if (or prompt-p (not default) (string-empty-p default))
         (read-string (if (and default (not (string-empty-p default)))
                          (format "查词 (默认 %s): " default)

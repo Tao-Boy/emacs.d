@@ -80,8 +80,8 @@ Compensates for the smaller x-height of Times compared to monospace/CJK fonts."
 (defvar-local tau-org-pretty--remap-cookies nil
   "Face-remap cookies installed by `tau-org-pretty-mode'.")
 
-(defvar-local tau-org-pretty--saved-line-spacing nil
-  "Previous buffer-local `line-spacing' before `tau-org-pretty-mode'.")
+(defvar-local tau-org-pretty--saved-layout nil
+  "Layout and composition settings saved when enabling the mode.")
 
 ;;;; 1. Heading bullets
 
@@ -90,12 +90,12 @@ Compensates for the smaller x-height of Times compared to monospace/CJK fonts."
   (let* ((beg (match-beginning 1))
          (end (match-end 1))
          (level (- end beg))
-         (bullet (aref tau-org-pretty-bullets
-                       (mod (1- level) (length tau-org-pretty-bullets)))))
-    (when (> level 1)
+         (count (length tau-org-pretty-bullets)))
+    (when (> count 0)
       (dotimes (i (1- level))
-        (compose-region (+ beg i) (+ beg i 1) ?\s)))
-    (compose-region (1- end) end bullet)
+        (compose-region (+ beg i) (+ beg i 1) ?\s))
+      (compose-region (1- end) end
+                      (aref tau-org-pretty-bullets (mod (1- level) count))))
     nil))
 
 (defconst tau-org-pretty--font-lock-keywords
@@ -137,87 +137,67 @@ Compensates for the smaller x-height of Times compared to monospace/CJK fonts."
 
 ;;;; 3. Generous centered writing margins
 
-(defun tau-org-pretty--update-window-margins (&optional window)
-  "Apply symmetric centered writing margins to WINDOW for pretty Org buffers."
-  (let* ((win (or window (selected-window)))
-         (buf (window-buffer win)))
-    (when (and (window-live-p win)
-               (buffer-local-value 'tau-org-pretty-mode buf))
-      (let* ((frame (window-frame win))
-             (char-w (max 1 (frame-char-width frame)))
-             (fringes (window-fringes win))
-             (usable-px (- (window-pixel-width win)
-                           (or (nth 0 fringes) 0)
-                           (or (nth 1 fringes) 0)))
-             (total (/ usable-px char-w))
-             (left-m (cond
-                      ((< total 44) 0)
-                      ((> total (+ tau-org-pretty-body-width
-                                   (* 2 tau-org-pretty-min-margin)))
-                       (/ (- total tau-org-pretty-body-width) 2))
-                      (t tau-org-pretty-min-margin)))
-             (right-m (cond
-                       ((< total 44) 0)
-                       ((> total (+ tau-org-pretty-body-width
-                                    (* 2 tau-org-pretty-min-margin)))
-                        (- total tau-org-pretty-body-width left-m))
-                       (t tau-org-pretty-min-margin))))
-        (with-current-buffer buf
-          (setq-local left-margin-width left-m
-                      right-margin-width right-m
-                      fringes-outside-margins t))
-        (unless (equal (window-margins win) (cons left-m right-m))
-          (set-window-margins win left-m right-m))))))
-
-(defun tau-org-pretty--update-all-windows (&optional frame)
-  "Refresh Org writing margins across all windows on FRAME."
-  (dolist (win (window-list frame 'no-minibuf))
-    (tau-org-pretty--update-window-margins win)))
-
-(defun tau-org-pretty--on-window-config-change ()
-  "Refresh Org writing margins after any window configuration change."
-  (tau-org-pretty--update-all-windows (selected-frame)))
+(defun tau-org-pretty--update-window-margins (win)
+  "Center prose in WIN independently of other windows showing this buffer."
+  (when (and (window-live-p win) (eq (window-buffer win) (current-buffer)))
+    (let* ((current (window-margins win))
+           ;; Body width excludes scroll bars and fringes.  Add back only
+           ;; our margins so a second redisplay computes the same result.
+           (total (+ (window-body-width win)
+                     (or (car current) 0) (or (cdr current) 0)))
+           (space (if (< total 44) 0
+                    (max (* 2 tau-org-pretty-min-margin)
+                         (- total tau-org-pretty-body-width))))
+           (left (and (> space 0) (/ space 2)))
+           (right (and left (- space left))))
+      (unless (equal current (cons left right))
+        (set-window-margins win left right)))))
 
 ;;;; Minor mode
 
 ;;;###autoload
 (define-minor-mode tau-org-pretty-mode
-  "Zero-dependency visual polish for Org buffers (bullets, Times font, margins)."
+  "Show heading bullets, serif prose and centered margins in Org."
   :lighter nil
-  (if tau-org-pretty-mode
-      (progn
-        (setq tau-org-pretty--saved-line-spacing line-spacing)
-        (setq-local line-spacing tau-org-pretty-line-spacing)
-        (unless (memq 'composition font-lock-extra-managed-props)
-          (setq-local font-lock-extra-managed-props
-                      (cons 'composition font-lock-extra-managed-props)))
-        (font-lock-add-keywords nil tau-org-pretty--font-lock-keywords 'append)
-        (tau-org-pretty--apply-fonts)
-        (add-hook 'window-configuration-change-hook
-                  #'tau-org-pretty--on-window-config-change nil t)
-        (add-hook 'window-size-change-functions
-                  #'tau-org-pretty--update-all-windows)
-        (add-hook 'window-buffer-change-functions
-                  #'tau-org-pretty--update-all-windows)
-        (tau-org-pretty--update-all-windows)
-        (when font-lock-mode
-          (font-lock-flush)))
-    (setq-local line-spacing tau-org-pretty--saved-line-spacing)
+  (cond
+   ((and tau-org-pretty-mode (not tau-org-pretty--saved-layout))
+    (setq tau-org-pretty--saved-layout
+          (list line-spacing fringes-outside-margins
+                (memq 'composition font-lock-extra-managed-props)))
+    (setq-local line-spacing tau-org-pretty-line-spacing
+                fringes-outside-margins t)
+    (unless (memq 'composition font-lock-extra-managed-props)
+      (setq-local font-lock-extra-managed-props
+                  (cons 'composition font-lock-extra-managed-props)))
+    (font-lock-add-keywords nil tau-org-pretty--font-lock-keywords 'append)
+    (tau-org-pretty--apply-fonts)
+    ;; A local size hook also runs when a window starts showing this buffer.
+    (add-hook 'window-size-change-functions
+              #'tau-org-pretty--update-window-margins nil t)
+    (mapc #'tau-org-pretty--update-window-margins
+          (get-buffer-window-list (current-buffer) nil t)))
+   ((and (not tau-org-pretty-mode) tau-org-pretty--saved-layout)
+    (remove-hook 'window-size-change-functions
+                 #'tau-org-pretty--update-window-margins t)
+    (setq-local line-spacing (nth 0 tau-org-pretty--saved-layout)
+                fringes-outside-margins (nth 1 tau-org-pretty--saved-layout))
+    (unless (nth 2 tau-org-pretty--saved-layout)
+      (setq-local font-lock-extra-managed-props
+                  (remq 'composition font-lock-extra-managed-props)))
+    (setq tau-org-pretty--saved-layout nil)
     (font-lock-remove-keywords nil tau-org-pretty--font-lock-keywords)
-    (save-excursion
-      (save-restriction
-        (widen)
-        (decompose-region (point-min) (point-max))))
+    ;; Do not decompose unrelated text (e.g. mathematical symbols).
+    (with-silent-modifications
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char (point-min))
+          (while (re-search-forward "^\\*+ " nil t)
+            (decompose-region (match-beginning 0) (1- (match-end 0)))))))
     (tau-org-pretty--clear-fonts)
-    (remove-hook 'window-configuration-change-hook
-                 #'tau-org-pretty--on-window-config-change t)
-    (setq-local left-margin-width 0
-                right-margin-width 0
-                fringes-outside-margins nil)
     (dolist (win (get-buffer-window-list (current-buffer) nil t))
-      (set-window-margins win 0 0))
-    (when font-lock-mode
-      (font-lock-flush))))
+      (set-window-margins win left-margin-width right-margin-width))))
+  (when font-lock-mode (font-lock-flush)))
 
 (provide 'tau-org-pretty)
 ;;; tau-org-pretty.el ends here

@@ -20,6 +20,11 @@
 
 (require 'quail)
 
+(declare-function org-element-context "org-element" (&optional element))
+(declare-function texmathp "ext:texmathp" ())
+(declare-function tau-math-aas--in-math-p "tau-math-aas" ())
+(declare-function tau-math-aas--empty-display-p "tau-math-aas" ())
+
 (defgroup chinese-tiger nil
   "Tiger code (虎码) Quail input method."
   :group 'quail
@@ -51,21 +56,34 @@
     (?_ . "——"))
   "Mapping from ASCII punctuation characters to Chinese punctuation strings.")
 
+(defvar-local chinese-tiger--org-cache nil
+  "Last point, modification tick, narrowing and parsed Org context.")
+
+(defun chinese-tiger--org-context ()
+  "Share the parser result between the mode line and the next input event."
+  (let ((key (list (point) (buffer-chars-modified-tick) (point-min) (point-max))))
+    (unless (equal key (car chinese-tiger--org-cache))
+      (setq chinese-tiger--org-cache
+            (cons key (save-match-data (org-element-context)))))
+    (cdr chinese-tiger--org-cache)))
+
 (defun chinese-tiger--org-strictly-inside-p (types)
   "Return non-nil if point is strictly inside an Org element of TYPES.
 Excludes trailing `:post-blank' whitespace and closing boundaries so
 jumping past `\\)' or `~code~' on the same line immediately exits."
   (when (and (derived-mode-p 'org-mode)
              (fboundp 'org-element-context))
-    (let ((elem (org-element-context)))
+    (let ((elem (chinese-tiger--org-context)))
       (when (memq (org-element-type elem) types)
         (let* ((beg (org-element-property :begin elem))
                (raw-end (- (org-element-property :end elem)
                            (or (org-element-property :post-blank elem) 0)))
-               (end (save-excursion
-                      (goto-char raw-end)
-                      (skip-chars-backward "\n\r")
-                      (point))))
+               (end (save-restriction
+                      (widen)
+                      (save-excursion
+                        (goto-char raw-end)
+                        (skip-chars-backward "\n\r")
+                        (point)))))
           (and beg (> (point) beg) (< (point) end)))))))
 
 (defun chinese-tiger--auto-english-p ()
@@ -75,19 +93,22 @@ jumping past `\\)' or `~code~' on the same line immediately exits."
       (or
        ;; Continue English seamlessly right after an ASCII letter (e.g. `Emacs').
        (and prev (or (<= ?a prev ?z) (<= ?A prev ?Z)))
-       ;; Inside LaTeX math in AUCTeX/LaTeX.
+       ;; Share the snippet mode's built-in LaTeX support when active.
        (and (derived-mode-p 'tex-mode 'latex-mode 'LaTeX-mode)
-            (fboundp 'texmathp)
-            (texmathp))
+            (if (bound-and-true-p tau-math-aas-mode)
+                (tau-math-aas--in-math-p)
+              (and (fboundp 'texmathp) (texmathp))))
        ;; Inside Org LaTeX math, source blocks, inline code/verbatim, links,
        ;; keywords, or properties (strictly inside, excluding `:post-blank').
        (and (derived-mode-p 'org-mode)
-            (or (and (fboundp 'org-in-src-block-p) (org-in-src-block-p))
+            (or (and (bound-and-true-p tau-math-aas-mode)
+                     (tau-math-aas--empty-display-p))
                 (save-excursion
                   (beginning-of-line)
                   (looking-at-p "[ \t]*\\(?:#\\+\\|:[A-Za-z0-9_-]+:\\)"))
                 (chinese-tiger--org-strictly-inside-p
-                 '(latex-fragment latex-environment code verbatim link
+                 '(latex-fragment latex-environment src-block inline-src-block
+                                  code verbatim link
                                   keyword node-property example-block
                                   export-block fixed-width))))
        ;; In programming modes: English in code, Chinese in comments and strings.
@@ -115,10 +136,11 @@ jumping past `\\)' or `~code~' on the same line immediately exits."
        (t (cdr (assq key chinese-tiger--punctuation-alist)))))))
 
 (defun chinese-tiger-input-method (key)
-  "Input method function wrapping `quail-input-method' with auto-switch and punctuation."
+  "Wrap `quail-input-method' with context switching and punctuation."
   (cond
    ;; Uppercase ASCII letters or auto-English contexts pass straight through.
-   ((or (<= ?A key ?Z)
+   ((or (not (characterp key))
+        (<= ?A key ?Z)
         (chinese-tiger--auto-english-p))
     (list key))
    ;; Chinese punctuation when in Chinese context.
@@ -160,6 +182,7 @@ jumping past `\\)' or `~code~' on the same line immediately exits."
 
 (defun chinese-tiger--on-deactivate ()
   "Clean up buffer-local hooks when `chinese-tiger' is deactivated."
+  (kill-local-variable 'chinese-tiger--org-cache)
   (remove-hook 'post-command-hook #'chinese-tiger--update-indicator t))
 
 (add-hook 'input-method-activate-hook #'chinese-tiger--on-activate)

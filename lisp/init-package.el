@@ -27,9 +27,8 @@
   ;; Pin Org here directly instead of `:pin' in `use-package', which triggers
   ;; an unnecessary `package-initialize' warning during init.
   (package-pinned-packages '((org . "gnu-devel")))
-  ;; Needed so `:ensure t' can upgrade built-in Org from `gnu-devel'.
-  (package-install-upgrade-built-in t)
-  (package-check-signature nil)
+  ;; Keep package.el's default signature checking.  Use M-x package-upgrade
+  ;; RET org RET to opt into the pinned preview engine, then restart.
   :hook (package-menu-mode . hl-line-mode))
 
 (provide 'init-package)

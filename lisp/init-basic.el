@@ -14,8 +14,8 @@
   "Value of `gc-cons-threshold' after startup.")
 
 (defun tau--gc-defer ()
-  "Don't collect garbage until `tau--gc-restore'."
-  (setq gc-cons-threshold most-positive-fixnum))
+  "Give completion more space without disabling GC in long prompts."
+  (setq gc-cons-threshold (max gc-cons-threshold (* 128 1024 1024))))
 
 (defun tau--gc-restore ()
   "Restore the run-time GC threshold, unless a minibuffer is still open.
@@ -32,8 +32,7 @@ stays raised until the outermost one exits."
 
 ;; The minibuffer hooks are installed only after startup, so that a
 ;; prompt shown while the init files load cannot end the startup GC
-;; pause early.  Completion UIs allocate a lot; don't GC while the
-;; minibuffer is open.
+;; pause early.
 (add-hook 'emacs-startup-hook
           (lambda ()
             (setq gc-cons-threshold tau-gc-cons-threshold
@@ -67,8 +66,7 @@ here instead of during startup.")
 
 ;;;; Performance
 
-(setq-default bidi-display-reordering 'left-to-right
-              bidi-paragraph-direction 'left-to-right
+(setq-default bidi-paragraph-direction 'left-to-right
               cursor-in-non-selected-windows nil)
 
 (setq bidi-inhibit-bpa t
@@ -82,6 +80,8 @@ here instead of during startup.")
 
 ;; Eliminate the default 50ms pipe-read stall on Windows for subprocesses
 ;; such as `dvisvgm', `rg' and LSP servers.
+(defvar w32-pipe-read-delay)
+(defvar w32-pipe-buffer-size)
 (when sys/win32p
   (setq w32-pipe-read-delay 0
         w32-pipe-buffer-size (* 64 1024)))
@@ -167,12 +167,20 @@ here instead of during startup.")
 
 ;;;; Spell checking (built-in Flyspell + Hunspell)
 
+(declare-function flyspell-overlay-p "flyspell" (o))
+(declare-function flyspell-accept-buffer-local-defs "flyspell" (&optional force))
+(declare-function flyspell-correct-word "flyspell" (event))
+(declare-function flyspell-do-correct "flyspell"
+                  (replace poss word cursor-location start end save))
+(declare-function ispell--run-on-word "ispell" (word))
+
 (defun tau--hunspell-dict-arg ()
   "Return the explicit path to bundled `hunspell/en_US' (no extension) if present.
 Passing the full path directly to `hunspell -d' avoids Windows MinGW
 `DICPATH' colon-splitting bugs on drive letters like `C:\\...'."
   (let ((local-aff (expand-file-name "hunspell/en_US.aff" user-emacs-directory)))
-    (if (file-readable-p local-aff)
+    (if (and (file-readable-p local-aff)
+             (file-readable-p (file-name-with-extension local-aff "dic")))
         (convert-standard-filename (file-name-sans-extension local-aff))
       "en_US")))
 
@@ -201,7 +209,7 @@ Passing the full path directly to `hunspell -d' avoids Windows MinGW
           `(("en_US" "[A-Za-z]" "[^A-Za-z]" "[']" nil ("-d" ,dict-arg) nil utf-8)))
     (when (boundp 'ispell-hunspell-dictionary-alist)
       (setq ispell-hunspell-dictionary-alist ispell-local-dictionary-alist))
-    (when (and (file-readable-p local-aff)
+    (when (and (file-name-absolute-p dict-arg)
                (boundp 'ispell-hunspell-dict-paths-alist))
       (setq ispell-hunspell-dict-paths-alist
             `(("en_US" ,(convert-standard-filename local-aff)))))))
@@ -214,6 +222,7 @@ Skips internal/temp buffers, read-only files, and files inside `elpa/' so
        buffer-file-name
        (not buffer-read-only)
        (not (string-prefix-p " " (buffer-name)))
+       (not (file-remote-p buffer-file-name))
        (not (file-in-directory-p buffer-file-name package-user-dir))
        (executable-find "hunspell")))
 
@@ -224,13 +233,28 @@ Skips internal/temp buffers, read-only files, and files inside `elpa/' so
     (flyspell-mode 1)))
 
 (defun tau--maybe-flyspell-prog-mode ()
-  "Enable `flyspell-prog-mode' in editable user code buffers when `hunspell' exists."
+  "Check spelling in code comments and strings when Hunspell exists."
   (when (tau--flyspell-eligible-p)
     (tau--hunspell-setup-env)
     (flyspell-prog-mode)))
 
-(defvar tau--flyspell-suggest-cache nil
-  "Cons cell (WORD . SUGGESTIONS) caching the last Hunspell lookup.")
+(defvar-local tau--flyspell-suggest-cache nil
+  "Recent suggestions returned by Flyspell in this buffer.")
+
+(defvar ispell-filter)
+
+(defun tau--flyspell-cache-suggestions (beg end result)
+  "Keep suggestions for BEG..END from Flyspell's RESULT without another query."
+  (when (and (consp result) (nth 2 result))
+    (unless tau--flyspell-suggest-cache
+      (setq tau--flyspell-suggest-cache (make-hash-table :test #'equal)))
+    (when (>= (hash-table-count tau--flyspell-suggest-cache) 128)
+      (clrhash tau--flyspell-suggest-cache))
+    (puthash (buffer-substring-no-properties beg end)
+             (delete-dups (copy-sequence (nth 2 result)))
+             tau--flyspell-suggest-cache))
+  ;; A non-nil hook result would suppress the misspelling overlay.
+  nil)
 
 (defvar tau--flyspell-suggest-timer nil
   "Idle timer showing spelling suggestions when point rests on a misspelling.")
@@ -241,46 +265,35 @@ Skips internal/temp buffers, read-only files, and files inside `elpa/' so
       (and (> (point) (point-min))
            (seq-find #'flyspell-overlay-p (overlays-at (1- (point)))))))
 
-(defun tau--flyspell-suggestions (word)
-  "Return a list of spelling suggestions for WORD from the running Ispell process."
-  (if (and tau--flyspell-suggest-cache
-           (string= word (car tau--flyspell-suggest-cache)))
-      (cdr tau--flyspell-suggest-cache)
-    (let ((suggestions
-           (ignore-errors
-             (ispell-set-spellchecker-params)
-             (ispell-accept-buffer-local-defs)
-             (setq ispell-filter nil)
-             (ispell-send-string "%\n")
-             (ispell-send-string (concat "^" word "\n"))
-             (while (progn
-                      (ispell-accept-output)
-                      (not (string= "" (car ispell-filter)))))
-             (setq ispell-filter (cdr ispell-filter))
-             (when (consp ispell-filter)
-               (let ((poss (ispell-parse-output (car ispell-filter))))
-                 (when (listp poss)
-                   (delete-dups (nth 2 poss))))))))
-      (setq tau--flyspell-suggest-cache (cons word suggestions))
-      suggestions)))
+(defun tau--flyspell-suggestions (word &optional cached-only)
+  "Return corrections for WORD.  Never start or wait for Ispell if CACHED-ONLY."
+  (or (and tau--flyspell-suggest-cache
+           (gethash word tau--flyspell-suggest-cache))
+      ;; Whole-buffer checks may flag a word without providing suggestions.
+      ;; Only an explicit correction command may make a follow-up request.
+      (unless cached-only
+        (with-timeout (2 (ispell-kill-ispell t)
+                         (user-error "拼写检查超时，请重试"))
+          (flyspell-accept-buffer-local-defs t)
+          (let* ((ispell-filter nil)
+                 (result (ispell--run-on-word word)))
+            (when (consp result)
+              (delete-dups (nth 2 result))))))))
 
 (defun tau--flyspell-echo-suggestions ()
-  "Automatically display spelling suggestions in the echo area on idle."
+  "Display existing spelling suggestions on idle without doing process I/O."
   (when (and (bound-and-true-p flyspell-mode)
-             (not (minibufferp))
+             tau--flyspell-suggest-cache
+             (not (active-minibuffer-window))
              (not isearch-mode)
              (not (current-message)))
     (when-let* ((ov (tau--flyspell-overlay-at-point))
-                (beg (overlay-start ov))
-                (end (overlay-end ov))
-                (word (buffer-substring-no-properties beg end))
-                ((> (length word) 0)))
-      (let* ((cands (seq-take (tau--flyspell-suggestions word) 6))
-             (message-log-max nil))
-        (if cands
-            (message "拼写建议 [%s]: %s  (C-; 选词 / C-. 替换)"
-                     word (mapconcat #'identity cands " · "))
-          (message "拼写错误 [%s]: 无候选建议  (C-; 加入词典)" word))))))
+                (word (buffer-substring-no-properties
+                       (overlay-start ov) (overlay-end ov)))
+                (cands (tau--flyspell-suggestions word t)))
+      (let ((message-log-max nil))
+        (message "拼写建议 [%s]: %s  (C-; 选词 / C-. 替换)"
+                 word (mapconcat #'identity (seq-take cands 6) " · "))))))
 
 (defun tau-flyspell-correct ()
   "Correct the misspelled word at point using `completing-read'."
@@ -296,23 +309,21 @@ Skips internal/temp buffers, read-only files, and files inside `elpa/' so
                       (format "修正 [%s]: " word)
                       (append cands (list save-opt ignore-opt))
                       nil nil)))
-        (cond
-         ((string= choice save-opt)
-          (ispell-send-string (concat "*" word "\n"))
-          (ispell-send-string "#\n")
-          (delete-overlay ov)
-          (setq tau--flyspell-suggest-cache nil)
-          (message "已将 \"%s\" 加入个人词典" word))
-         ((string= choice ignore-opt)
-          (ispell-send-string (concat "@" word "\n"))
-          (delete-overlay ov)
-          (setq tau--flyspell-suggest-cache nil))
-         ((not (string-empty-p choice))
-          (save-excursion
-            (goto-char beg)
-            (delete-region beg end)
-            (insert choice))
-          (setq tau--flyspell-suggest-cache nil))))
+        (unless (string-empty-p choice)
+          (unless (and (overlay-buffer ov)
+                       (equal beg (overlay-start ov)) (equal end (overlay-end ov))
+                       (equal word (buffer-substring-no-properties beg end)))
+            (user-error "待修正的单词已改变"))
+          (let ((action (cond ((equal choice save-opt) 'save)
+                              ((equal choice ignore-opt) 'session)
+                              (t choice))))
+            (when (symbolp action)
+              (flyspell-accept-buffer-local-defs t))
+            (flyspell-do-correct action (list word) word beg beg end (point))
+            (when tau--flyspell-suggest-cache
+              (remhash word tau--flyspell-suggest-cache))
+            (when (eq action 'save)
+              (message "已将 \"%s\" 加入个人词典" word)))))
     (call-interactively #'ispell-word)))
 
 (defun tau-flyspell-quick-replace ()
@@ -326,11 +337,7 @@ repeated `Corrections:' list across the echo area."
             (word (buffer-substring-no-properties beg end))
             (top (car (tau--flyspell-suggestions word))))
       (progn
-        (save-excursion
-          (goto-char beg)
-          (delete-region beg end)
-          (insert top))
-        (setq tau--flyspell-suggest-cache nil)
+        (flyspell-do-correct top (list word) word beg beg end (point))
         (let ((message-log-max nil))
           (message "已替换: %s → %s" word top)))
     (tau-flyspell-correct)))
@@ -343,6 +350,7 @@ repeated `Corrections:' list across the echo area."
   (flyspell-issue-message-flag nil)
   (flyspell-issue-welcome-flag nil)
   :config
+  (add-hook 'flyspell-incorrect-hook #'tau--flyspell-cache-suggestions)
   (keymap-set flyspell-mode-map "C-;" #'tau-flyspell-correct)
   (keymap-set flyspell-mode-map "M-$" #'tau-flyspell-correct)
   (keymap-set flyspell-mode-map "C-." #'tau-flyspell-quick-replace)

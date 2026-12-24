@@ -9,7 +9,7 @@
 
 (use-package tau-math-aas
   :ensure nil
-  :hook ((org-mode latex-mode) . tau-math-aas-mode))
+  :hook ((org-mode latex-mode LaTeX-mode) . tau-math-aas-mode))
 
 (provide 'init-snippet)
 ;;; init-snippet.el ends here

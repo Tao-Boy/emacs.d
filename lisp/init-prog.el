@@ -26,6 +26,8 @@
 ;;;; Tree-sitter
 
 (defvar tau-github-mirror)
+(defvar treesit-major-mode-remap-alist)
+(declare-function treesit-parser-list "treesit.c" (&optional buffer language tag))
 
 (defun tau--call-with-github-mirror (fn &rest args)
   "Call FN with ARGS while git fetches GitHub through `tau-github-mirror'.
@@ -44,9 +46,6 @@ configuration is touched."
                     process-environment)))
       (apply fn args))))
 
-(advice-add 'treesit-install-language-grammar
-            :around #'tau--call-with-github-mirror)
-
 ;; Emacs 31: the built-in tree-sitter modes register themselves in
 ;; `treesit-major-mode-remap-alist', together with grammar recipes
 ;; pinned to versions they are known to work with.  Opening a file in
@@ -62,23 +61,24 @@ configuration is touched."
                               yaml-ts-mode
                               toml-ts-mode))
 
-;; What the option's `:set' function does.  `setopt' would also load
-;; treesit.el, cus-edit and the widget library during startup (~15 ms).
-(dolist (remap treesit-major-mode-remap-alist)
-  (when (memq (cdr remap) treesit-enabled-modes)
-    (add-to-list 'major-mode-remap-alist remap)))
-
 (defun tau--treesit-fallback ()
   "Switch to the classic major mode if the tree-sitter mode did not start.
 That happens when the grammar is missing (its installation was declined
 or failed) or the buffer is too large for tree-sitter."
   (unless (treesit-parser-list)
     (let ((classic (car (rassq major-mode treesit-major-mode-remap-alist))))
-      (when (fboundp classic)
+      (when (and classic (fboundp classic))
         (funcall classic)))))
 
-(dolist (mode treesit-enabled-modes)
-  (add-hook (intern (format "%s-hook" mode)) #'tau--treesit-fallback))
+;; Some Emacs builds omit the remap table and parser functions entirely.
+(when (and (boundp 'treesit-major-mode-remap-alist)
+           (treesit-available-p))
+  (advice-add 'treesit-install-language-grammar
+              :around #'tau--call-with-github-mirror)
+  (dolist (remap treesit-major-mode-remap-alist)
+    (when (memq (cdr remap) treesit-enabled-modes)
+      (add-to-list 'major-mode-remap-alist remap)
+      (add-hook (intern (format "%s-hook" (cdr remap))) #'tau--treesit-fallback))))
 
 ;;;; Eglot & Flymake
 

@@ -17,11 +17,18 @@
   :config
   (let* ((source (locate-user-emacs-file "site-lisp/tau-gruvbox-theme.el"))
          (load-prefer-newer t))
-    (when (file-newer-than-file-p source (concat source "c"))
-      (byte-compile-file source))
+    (when (and (not noninteractive)
+               (file-newer-than-file-p source (concat source "c"))
+               (file-writable-p (file-name-directory source)))
+      (condition-case err
+          (byte-compile-file source)
+        (file-error (message "Using theme source: %s" (error-message-string err)))))
     (load-theme 'tau-gruvbox t)))
 
 ;;;; Fonts
+
+(declare-function set-fontset-font "fontset.c"
+                  (fontset characters font-spec &optional frame add))
 
 (defvar tau-font-families '("IosevkaTerm NFM" "Ioskeley Mono" "monospace")
   "Default font candidates, in order of preference.")

@@ -3,9 +3,8 @@
 # ==========================================================================
 #
 # Rule of thumb: anything that Emacs regenerates on its own (caches,
-# bytecode, package installs, session state) is ignored.  Only the
-# hand-written configuration (init.el, early-init.el, lisp/**, custom.el)
-# is meant to be tracked.
+# bytecode, package installs, session state) is ignored.  Keep the
+# configuration, local Lisp, tests and bundled dictionaries.
 
 
 # --------------------------------------------------------------------------
@@ -51,10 +50,16 @@ bookmarks
 recentf
 places
 # Emacs 31 session data in the configuration directory
+/bookmarks.eld
 /history.eld
+/ielm-history.eld
 /places.eld
+/projects
 /projects.eld
 /recentf.eld
+/.emacs.desktop
+/.emacs.desktop.lock
+/server/
 desktop
 desktop.lock
 url/

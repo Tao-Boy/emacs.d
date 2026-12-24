@@ -3,9 +3,7 @@
 ;;; Commentary:
 
 ;; Loads the modules under `lisp/' in dependency order.  Each module is
-;; a plain feature (`init-*'), so a single module can be reloaded with
-;; `M-x load-library'.  See README.md for the layout and for the
-;; startup performance techniques in use.
+;; a plain feature that can be reloaded with M-x load-library.
 
 ;;; Code:
 

@@ -20,6 +20,12 @@
 
 (require 'cl-lib)
 
+(defvar tau-math-aas-mode)
+(declare-function texmathp "ext:texmathp" ())
+(declare-function org-element-context "org-element" (&optional element))
+(declare-function org-at-heading-p "org" (&optional invisible-not-ok))
+(declare-function org-at-table-p "org-table" (&optional table-type))
+
 (defgroup tau-math-aas nil
   "Zero-dependency auto-activating LaTeX math snippets."
   :group 'tex
@@ -130,32 +136,74 @@ Each rule is a vector [KEY TEMPLATE SCOPE], where SCOPE is `text',
      tbl)
     (setq tau-math-aas--index tbl)))
 
-(defun tau-math-aas--in-math-p ()
-  "Return non-nil if point is strictly inside a LaTeX math fragment or environment."
-  (cond
-   ((derived-mode-p 'org-mode)
-    (when (fboundp 'org-element-context)
-      (let ((elem (org-element-context)))
-        (when (memq (org-element-type elem) '(latex-fragment latex-environment))
-          (let* ((beg (org-element-property :begin elem))
-                 (raw-end (- (org-element-property :end elem)
-                             (or (org-element-property :post-blank elem) 0)))
-                 (end (save-excursion
-                        (goto-char raw-end)
-                        (skip-chars-backward "\n\r")
-                        (point))))
-            (and beg (> (point) beg) (< (point) end)))))))
-   ((fboundp 'texmathp)
-    (texmathp))
-   (t nil)))
+(defconst tau-math-aas--tex-delimiter
+  (rx (or "$$" "$" "\\(" "\\)" "\\[" "\\]"
+          (seq "\\" (or "begin" "end") "{"
+               (or "math" "displaymath" "equation" "align" "alignat"
+                   "gather" "multline" "flalign" "eqnarray")
+               (? "*") "}")))
+  "Math delimiters recognized in built-in LaTeX mode.")
 
-(defun tau-math-aas--org-plain-text-p ()
-  "Return non-nil if point is in normal Org text (not heading/table/src)."
+(defun tau-math-aas--tex-math-p ()
+  "Use AUCTeX when available, otherwise scan the current TeX paragraph."
+  (if (fboundp 'texmathp)
+      (texmathp)
+    (save-match-data
+      (save-excursion
+        (let ((end (point)) delimiter)
+          ;; TeX disallows paragraph breaks in math.  Bound work on large
+          ;; generated files that have no blank lines.
+          (let ((limit (max (point-min) (- end 8192))))
+            (unless (re-search-backward "^[ \t]*$" limit t)
+              (goto-char limit)))
+          (while (re-search-forward tau-math-aas--tex-delimiter end t)
+            (let* ((token (match-string-no-properties 0))
+                   (state (save-excursion (syntax-ppss (match-beginning 0)))))
+              (unless (or (nth 3 state) (nth 4 state) (nth 5 state))
+                (setq delimiter
+                      (cond ((member token '("$" "$$"))
+                             (unless (equal token delimiter) token))
+                            ((or (member token '("\\(" "\\["))
+                                 (string-prefix-p "\\begin" token))
+                             token))))))
+          delimiter)))))
+
+(defun tau-math-aas--empty-display-p ()
+  "Recognize the empty line created by `dm' before Org can parse it."
+  (and (bolp) (looking-at-p (rx "\n" (* blank) "\\]"))
+       (>= (- (point) (point-min)) 3)
+       (equal (buffer-substring-no-properties (- (point) 3) (point)) "\\[\n")))
+
+(defun tau-math-aas--context ()
+  "Return `math', `text' or nil when expansion is inappropriate."
   (if (derived-mode-p 'org-mode)
-      (and (not (org-at-heading-p))
-           (not (org-at-table-p))
-           (not (org-in-src-block-p)))
-    (not (nth 4 (syntax-ppss)))))
+      (let* ((elem (org-element-context))
+             (type (org-element-type elem)))
+        (cond
+         ((and (eq type 'paragraph) (tau-math-aas--empty-display-p)) 'math)
+         ((and (memq type '(latex-fragment latex-environment))
+               (< (org-element-property :begin elem) (point)
+                  (- (org-element-property :end elem)
+                     (or (org-element-property :post-blank elem) 0)))
+               (or (eq type 'latex-environment)
+                   (string-match-p (rx bos (or "\\(" "\\[" "$"))
+                                   (org-element-property :value elem))))
+          'math)
+         ((or (memq type '(src-block inline-src-block example-block export-block
+                           code verbatim link keyword node-property comment
+                           comment-block fixed-width))
+              (org-at-heading-p) (org-at-table-p))
+          nil)
+         (t 'text)))
+    (let ((state (syntax-ppss)))
+      (unless (or (nth 3 state) (nth 4 state))
+        (if (or (tau-math-aas--empty-display-p) (tau-math-aas--tex-math-p))
+            'math
+          'text)))))
+
+(defun tau-math-aas--in-math-p ()
+  "Return non-nil when point is inside a math expression."
+  (eq (tau-math-aas--context) 'math))
 
 (defun tau-math-aas--ascii-letter-p (ch)
   "Return non-nil if CH is an ASCII letter."
@@ -176,9 +224,9 @@ Each rule is a vector [KEY TEMPLATE SCOPE], where SCOPE is `text',
                 (not (tau-math-aas--ascii-letter-p prev)))
          (not (eq prev ?\\))))
       ('postfix
-       ;; Allow right after variables, brackets, or LaTeX symbols like `\alpha',
-       ;; blocking only an immediate leading backslash (`\sr').
-       (not (eq prev ?\\))))))
+       (and prev (or (tau-math-aas--ascii-letter-p prev)
+                     (<= ?0 prev ?9)
+                     (memq prev '(?\) ?\] ?\} ?|))))))))
 
 (defun tau-math-aas--expand (beg end template)
   "Replace region BEG..END with TEMPLATE, placing point at `?' if present."
@@ -195,55 +243,54 @@ Each rule is a vector [KEY TEMPLATE SCOPE], where SCOPE is `text',
       (insert template))))
 
 (defun tau-math-aas--post-self-insert ()
-  "Auto-expand matching math or text snippet after `self-insert-command'."
-  (when (and tau-math-aas-mode
-             (not isearch-mode)
-             (characterp last-command-event))
-    (unless tau-math-aas--index
-      (tau-math-aas-rebuild-index))
-    (when-let* ((rules (gethash last-command-event tau-math-aas--index)))
-      (let* ((end (point))
-             (in-math (tau-math-aas--in-math-p))
-             (plain-text (and (not in-math) (tau-math-aas--org-plain-text-p))))
-        (cl-dolist (rule rules)
-          (let* ((key (aref rule 0))
-                 (tmpl (aref rule 1))
-                 (scope (aref rule 2))
-                 (len (length key))
-                 (beg (- end len)))
-            (when (and (>= beg (point-min))
-                       (if (eq scope 'text) plain-text in-math)
-                       (string= (buffer-substring-no-properties beg end) key)
-                       (tau-math-aas--boundary-ok-p beg key scope))
-              (tau-math-aas--expand beg end tmpl)
-              (cl-return))))))))
+  "Expand complete triggers only.  Ordinary typing never invokes the parser."
+  (when (and tau-math-aas-mode (not isearch-mode) (characterp last-command-event))
+    (let ((end (point)) context)
+      (cl-dolist (rule (gethash last-command-event tau-math-aas--index))
+        (let* ((key (aref rule 0))
+               (scope (aref rule 2))
+               (beg (- end (length key))))
+          (when (and (>= beg (point-min))
+                     (string= (buffer-substring-no-properties beg end) key)
+                     (tau-math-aas--boundary-ok-p beg key scope)
+                     (eq (if (eq scope 'text) 'text 'math)
+                         (or context (setq context (or (tau-math-aas--context)
+                                                       'blocked)))))
+            (tau-math-aas--expand beg end (aref rule 1))
+            (cl-return)))))))
+
+(defun tau-math-aas--tab-target ()
+  "Find the next placeholder or closing delimiter in the current formula."
+  (when (tau-math-aas--in-math-p)
+    (save-excursion
+      (save-match-data
+        (let* ((start (point))
+               (eol (line-end-position))
+               (close (when (re-search-forward (rx (or "\\)" "\\]" "$$" "$")) eol t)
+                        (point))))
+          (goto-char start)
+          (cond
+           ((search-forward "{}" (or close eol) t) (1- (point)))
+           ((search-forward "}" (or close eol) t) (point))
+           (close)
+           ;; The display snippet puts its closing delimiter on the next line.
+           ((progn (goto-char eol) (looking-at "\n[ \t]*\\\\]"))
+            (match-end 0))))))))
 
 (defun tau-math-aas-tab ()
-  "Jump to the next empty `{}' or past the next closing math delimiter.
-Returns non-nil if point moved, nil otherwise."
+  "Jump within this formula, returning non-nil only when point moved."
   (interactive)
-  (when (and tau-math-aas-mode (tau-math-aas--in-math-p))
-    (let ((eol (line-end-position)))
-      (cond
-       ;; Jump into the next empty brace pair `{}` on the current line.
-       ((save-excursion
-          (when (search-forward "{}" eol t)
-            (1- (point))))
-        (search-forward "{}" eol t)
-        (backward-char 1)
-        t)
-       ;; Otherwise jump past the next closing math/brace delimiter.
-       ((re-search-forward "\\\\)\\|\\\\]\\|[}$]" eol t)
-        t)))))
-
-(defun tau-math-aas--latex-tab ()
-  "Run `tau-math-aas-tab' inside math, else fall back to standard indentation."
-  (interactive)
-  (unless (tau-math-aas-tab)
-    (indent-for-tab-command)))
+  (when-let* ((target (and tau-math-aas-mode (tau-math-aas--tab-target))))
+    (goto-char target)
+    t))
 
 (defvar-keymap tau-math-aas-mode-map
-  :doc "Keymap for `tau-math-aas-mode'.")
+  :doc "Leave Org cycling and the major mode's TAB binding intact."
+  "TAB" '(menu-item "" tau-math-aas-tab
+          :filter (lambda (cmd)
+                    (and (not (derived-mode-p 'org-mode))
+                         (tau-math-aas--tab-target)
+                         cmd))))
 
 ;;;###autoload
 (define-minor-mode tau-math-aas-mode
@@ -255,12 +302,11 @@ Returns non-nil if point moved, nil otherwise."
         (unless tau-math-aas--index
           (tau-math-aas-rebuild-index))
         (add-hook 'post-self-insert-hook #'tau-math-aas--post-self-insert nil t)
-        (if (derived-mode-p 'org-mode)
-            (add-hook 'org-tab-first-hook #'tau-math-aas-tab nil t)
-          (keymap-local-set "TAB" #'tau-math-aas--latex-tab)))
+        (when (derived-mode-p 'org-mode)
+          (add-hook 'org-cycle-tab-first-hook #'tau-math-aas-tab nil t)))
     (remove-hook 'post-self-insert-hook #'tau-math-aas--post-self-insert t)
     (when (derived-mode-p 'org-mode)
-      (remove-hook 'org-tab-first-hook #'tau-math-aas-tab t))))
+      (remove-hook 'org-cycle-tab-first-hook #'tau-math-aas-tab t))))
 
 (provide 'tau-math-aas)
 ;;; tau-math-aas.el ends here
