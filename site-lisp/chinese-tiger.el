@@ -11,8 +11,10 @@
 ;;
 ;; Includes:
 ;; - Context-aware auto-English switching (LaTeX math fragments, Org source
-;;   blocks / verbatim / keywords / links, code outside comments & strings in
-;;   `prog-mode', and inline English words after ASCII letters).
+;;   blocks / verbatim / directive names / links, code outside comments &
+;;   strings in `prog-mode', and inline English words after ASCII letters).
+;; - Org prose and keyword values: a space after Han starts English input,
+;;   and a space after an English word returns to Tiger.
 ;; - Full-width Chinese punctuation with smart quotes (`“”' / `‘’') and
 ;;   numeric guards (`3.14', `12:30' stay half-width).
 
@@ -88,6 +90,17 @@ jumping past `\\)' or `~code~' on the same line immediately exits."
                         (point)))))
           (and beg (> (point) beg) (< (point) end)))))))
 
+(defun chinese-tiger--org-control-p ()
+  "Use ASCII for Org directives and properties, but allow prose after #+KEY:."
+  (save-excursion
+    (save-match-data
+      (let ((pos (point)))
+        (back-to-indentation)
+        (if (looking-at (rx "#+" (+ (not (any " \t\n:"))) ":"))
+            (< pos (match-end 0))
+          ;; Keep incomplete keys and block delimiters such as #+begin_src.
+          (looking-at-p (rx (or "#+" (seq ":" (+ (any "A-Za-z0-9_-")) ":")))))))))
+
 (defun chinese-tiger--auto-english-p ()
   "Return non-nil when cursor context should temporarily use English input."
   (when chinese-tiger-auto-switch
@@ -98,18 +111,20 @@ jumping past `\\)' or `~code~' on the same line immediately exits."
        ;; Use the same math delimiters as snippet expansion.
        (and (derived-mode-p 'tex-mode 'latex-mode 'LaTeX-mode)
             (tau-math-aas--in-math-p))
-       ;; Inside Org LaTeX math, source blocks, inline code/verbatim, links,
-       ;; keywords, or properties (strictly inside, excluding `:post-blank').
+       ;; Count only a space actually inserted into Org text.  Quail consumes
+       ;; the candidate selection key itself.  After an English word a space
+       ;; ends the ASCII-letter rule above, returning prose to Chinese.
        (and (derived-mode-p 'org-mode)
-            (or (and (bound-and-true-p tau-math-aas-mode)
+            (or (and (eq prev ?\s)
+                     (let ((ch (char-before (1- (point)))))
+                       (and ch (eq (aref char-script-table ch) 'han))))
+                (and (bound-and-true-p tau-math-aas-mode)
                      (tau-math-aas--empty-display-p))
-                (save-excursion
-                  (beginning-of-line)
-                  (looking-at-p "[ \t]*\\(?:#\\+\\|:[A-Za-z0-9_-]+:\\)"))
+                (chinese-tiger--org-control-p)
                 (chinese-tiger--org-strictly-inside-p
                  '(latex-fragment src-block inline-src-block
                                   code verbatim link
-                                  keyword node-property example-block
+                                  node-property example-block
                                   export-block fixed-width))))
        ;; In programming modes: English in code, Chinese in comments and strings.
        (and (derived-mode-p 'prog-mode)
@@ -197,6 +212,7 @@ jumping past `\\)' or `~code~' on the same line immediately exits."
 
 输入 1–4 位小写字母编码：
 - 空格：上屏当前高亮候选
+- Org 正文和 #+关键字: 的值中，汉字后输入空格切换为英文，英文单词后输入空格切回中文。
 - 数字 1–9：选择对应候选
 - - / = 或 C-p / C-n：上下翻页
 - C-f / C-b：在当前页候选间移动

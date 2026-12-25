@@ -530,6 +530,79 @@
       (deactivate-input-method))
     (should-not (memq #'chinese-tiger--update-indicator post-command-hook))))
 
+(ert-deftest tau-tiger-org-keyword-values ()
+  (require 'chinese-tiger)
+  (with-temp-buffer
+    (org-mode)
+    ;; A complete keyword is an Org element even in the middle of its value.
+    (insert "  #+TITLE: 已有标题\n")
+    (goto-char (point-min))
+    (search-forward "#+")
+    (should (chinese-tiger--auto-english-p))
+    (search-forward ":")
+    (should-not (chinese-tiger--auto-english-p))
+    (forward-char)
+    (should-not (chinese-tiger--auto-english-p))
+    (insert "中文 ")
+    (should (chinese-tiger--auto-english-p))
+    (insert "Emacs ")
+    (should-not (chinese-tiger--auto-english-p)))
+  (dolist (line '("#+title: " "#+MY_KEY-1:中文" "#+caption: English "))
+    (with-temp-buffer
+      (org-mode)
+      (insert line)
+      (should-not (chinese-tiger--auto-english-p))))
+  (dolist (line '("#+" "#+begin_src emacs-lisp :results " ":ID: "))
+    (with-temp-buffer
+      (org-mode)
+      (insert line)
+      (should (chinese-tiger--auto-english-p)))))
+
+(ert-deftest tau-tiger-org-space-switch ()
+  (with-temp-buffer
+    (org-mode)
+    (activate-input-method "chinese-tiger")
+    (unwind-protect
+        (progn
+          ;; The first space selects 来.  Only the next one enters the buffer.
+          (let ((unread-command-events (list ?\s)))
+            (apply #'insert (funcall input-method-function ?a)))
+          (should (equal (buffer-string) "来"))
+          (should-not (chinese-tiger--auto-english-p))
+          (apply #'insert (funcall input-method-function ?\s))
+          (chinese-tiger--update-indicator)
+          (should (equal current-input-method-title "虎·英"))
+          (dolist (key (string-to-list "emacs "))
+            (apply #'insert (funcall input-method-function key)))
+          (chinese-tiger--update-indicator)
+          (should (equal (buffer-string) "来 emacs "))
+          (should (equal current-input-method-title "虎"))
+          (should (equal (funcall input-method-function ?,) '(?，)))
+          (delete-char -1)
+          (should (chinese-tiger--auto-english-p))
+          (goto-char (point-min))
+          (should-not (chinese-tiger--auto-english-p)))
+      (deactivate-input-method))))
+
+(ert-deftest tau-tiger-org-space-boundaries ()
+  (require 'chinese-tiger)
+  (dolist (line '(" " "  " "3 " "中文\n " "中文\t" "#+title: "))
+    (with-temp-buffer
+      (org-mode)
+      (insert line)
+      (should-not (chinese-tiger--auto-english-p))))
+  (dolist (text '("\\(x \\)" "#+begin_src emacs-lisp\nx \n#+end_src\n" "~x y~"))
+    (with-temp-buffer
+      (org-mode)
+      (insert text)
+      (goto-char (point-min))
+      (search-forward "x ")
+      (should (chinese-tiger--auto-english-p))))
+  (with-temp-buffer
+    (text-mode)
+    (insert "中文 ")
+    (should-not (chinese-tiger--auto-english-p))))
+
 (ert-deftest tau-tiger-org-context ()
   (require 'chinese-tiger)
   (with-temp-buffer
