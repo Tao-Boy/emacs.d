@@ -59,6 +59,79 @@
     (tau-test--type "xsr")
     (should (equal (buffer-string) "中文\\(\\frac{\\alpha}{x^{2}}\\)"))))
 
+(ert-deftest tau-tex-snippets-by-keystroke ()
+  (dolist (mode '(org-mode latex-mode))
+    (pcase-dolist
+        (`(,keys ,expected)
+         '(("eps" "\\epsilon") ("vhi" "\\varphi") ("Sig" "\\Sigma")
+           ("xinn" "x\\in") ("xinv" "x^{-1}") ("x--" "x^-")
+           ("--" "\\longleftrightarrow") ("<==" "&\\leq")
+           ("c.." "\\cdots") ("pii" "p_i") ("psi~" "\\tilde{\\psi}")
+           ("bbr" "\\mathbb{R}") ("FF" "\\mathscr{F}") ("asin" "\\arcsin")
+           ("hbar" "\\hbar") ("bcap" "\\bigcap_{}^{}") ("sec" "\\sec")
+           ("par" "\\partial") ("sq" "\\sqrt{}") ("bra" "\\bra{}")
+           ("bm" "\\bm{}") ("bmod" "\\bmod{}")
+           ("bmat" "\\begin{bmatrix}\n  \n\\end{bmatrix}")
+           ("ii" "\\int") ("iint" "\\iint_{-\\infty}^{\\infty} {} \\, d{}")
+           ("prod" "\\prod_{}^{n} ") ("notin" "\\notin")
+           ("\\arccos" "\\arccos") ("\\operatorname{dim}" "\\operatorname{dim}")
+           ("\\begin{bmatrix}" "\\begin{bmatrix}")))
+      (with-temp-buffer
+        (funcall mode)
+        (tau-test--type (concat "mk" keys))
+        (should (equal (buffer-string) (concat "\\(" expected "\\)")))))))
+
+(ert-deftest tau-tex-snippet-fields ()
+  (dolist (mode '(org-mode latex-mode))
+    (with-temp-buffer
+      (funcall mode)
+      (tau-test--type "mk//bbr")
+      (should (tau-math-aas-tab))
+      (tau-test--type "xsr")
+      (should (equal (buffer-string) "\\(\\frac{\\mathbb{R}}{x^{2}}\\)")))
+    (with-temp-buffer
+      (funcall mode)
+      (tau-test--type "mkbmat")
+      (should (looking-at-p (rx "\n\\end{bmatrix}")))
+      (tau-test--type "x")
+      (should (equal (buffer-string) "\\(\\begin{bmatrix}\n  x\n\\end{bmatrix}\\)")))
+    (with-temp-buffer
+      (funcall mode)
+      ;; Continuing the short form after moving point must not replace it.
+      (tau-test--type "mkbm")
+      (forward-char 1)
+      (tau-test--type "at")
+      (should (equal (buffer-string) "\\(\\bm{}at\\)")))))
+
+(ert-deftest tau-tex-snippet-scopes ()
+  (dolist (mode '(org-mode latex-mode))
+    (pcase-dolist
+        (`(,keys ,expected)
+         '(("pi bbr // xinv" "pi bbr // xinv")
+           ("x sec par bit" "x sec par bit")
+           ("  sec" "  \\section{}") ("par" "\\paragraph{}")
+           ("bit" "\\begin{itemize}\n  \\item \n\\end{itemize}")
+           ("im" "im") ("tbf" "\\textbf{}") ("mktbf" "\\(\\textbf{}\\)")))
+      (with-temp-buffer
+        (funcall mode)
+        (tau-test--type keys)
+        (should (equal (buffer-string) expected))))
+    (with-temp-buffer
+      (funcall mode)
+      (insert "\\begin{itemize}\n  \n\\end{itemize}")
+      (goto-char (point-min))
+      (forward-line)
+      (end-of-line)
+      (tau-test--type "im")
+      (should (looking-back (rx "\\item ") (line-beginning-position)))))
+  (with-temp-buffer
+    (org-mode)
+    (insert "#+begin_src tex\n\n#+end_src\n")
+    (goto-char (point-min))
+    (forward-line)
+    (tau-test--type "sec tbf mk")
+    (should (equal (buffer-string) "#+begin_src tex\nsec tbf mk\n#+end_src\n"))))
+
 (ert-deftest tau-org-formula-boundaries ()
   (require 'chinese-tiger)
   (with-temp-buffer
