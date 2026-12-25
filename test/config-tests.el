@@ -55,14 +55,15 @@
       (tau-test--type "mk dm")
       (should (equal (buffer-string) "mk dm"))
       (should (eq (key-binding (kbd "C-c m")) 'tau-math-aas-insert-inline))
-      (should (eq (key-binding (kbd "C-c d")) 'tau-math-aas-insert-display))
-      (tau-math-aas-mode -1)
+      (should (eq (key-binding (kbd "C-c n")) 'tau-math-aas-insert-display))
       (should (eq (key-binding (kbd "C-c d")) 'duplicate-dwim))
+      (tau-math-aas-mode -1)
+      (should-not (eq (key-binding (kbd "C-c n")) 'tau-math-aas-insert-display))
       (should-not (eq (key-binding (kbd "C-c m")) 'tau-math-aas-insert-inline)))))
 
 (ert-deftest tau-tiger-org-math-keys ()
   (pcase-dolist (`(,key ,expected) '(("C-c m" "中文\\(x\\)")
-                                     ("C-c d" "中文\\[\nx\n\\]")))
+                                     ("C-c n" "中文\\[\nx\n\\]")))
     (with-temp-buffer
       (org-mode)
       (activate-input-method "chinese-tiger")

@@ -6,7 +6,7 @@
 ;; `aas.el' / `laas.el'.  Expands math snippets automatically via
 ;; `post-self-insert-hook' in `org-mode', `latex-mode', and `LaTeX-mode',
 ;; with:
-;; - `C-c m' for inline math and `C-c d' for display math, even with a
+;; - `C-c m' for inline math and `C-c n' for display math, even with a
 ;;   Chinese input method active.
 ;; - Literal TeX templates from nvim-config/snippets/tex/tex.lua alongside
 ;;   the original bindings.  Use a fixed form for common choices.  No Lua
@@ -624,7 +624,7 @@ Only replace the original text if typing continued at its placeholder."
 (defvar-keymap tau-math-aas-mode-map
   :doc "Insert formulas locally and leave TAB to the major mode outside math."
   "C-c m" #'tau-math-aas-insert-inline
-  "C-c d" #'tau-math-aas-insert-display
+  "C-c n" #'tau-math-aas-insert-display
   "TAB" '(menu-item "" tau-math-aas-tab
           :filter (lambda (cmd)
                     (and (not (derived-mode-p 'org-mode))
