@@ -468,8 +468,8 @@
 
 (defun tau--org-latex-preview-detect (detect beg end old)
   "Let DETECT see the opening delimiter when filling a blank display line."
-  ;; The empty line in the dm template splits the paragraph.  Org cannot
-  ;; parse the pair until the first edit, which contains no delimiter.
+  ;; An empty display line splits the paragraph.  Org cannot parse the
+  ;; pair until the first edit, which contains no delimiter.
   (when (and (< beg end) (memq (char-before beg) '(?\n ?\s ?\t)))
     (save-excursion
       (goto-char beg)

@@ -6,6 +6,8 @@
 ;; `aas.el' / `laas.el'.  Expands math snippets automatically via
 ;; `post-self-insert-hook' in `org-mode', `latex-mode', and `LaTeX-mode',
 ;; with:
+;; - `C-c m' for inline math and `C-c n' for display math, even with a
+;;   Chinese input method active.
 ;; - Literal TeX templates from nvim-config/snippets/tex/tex.lua alongside
 ;;   the original bindings.  Use a fixed form for common choices.  No Lua
 ;;   runtime, capture transforms or linked fields are needed.
@@ -30,9 +32,7 @@
   :prefix "tau-math-aas-")
 
 (defcustom tau-math-aas-text-snippets
-  '(("mk" . "\\(?\\)")
-    ("dm" . "\\[\n?\n\\]")
-    ("bal" . "\\begin{align*}\n  ?\n\\end{align*}"))
+  '(("bal" . "\\begin{align*}\n  ?\n\\end{align*}"))
   "Alist of (KEY . TEMPLATE) auto-expanded outside math mode.
 A `?' in TEMPLATE marks the cursor position.  In math, TAB advances
 to the next empty brace pair."
@@ -420,7 +420,7 @@ immediately after `\\'."
         math))))
 
 (defun tau-math-aas--empty-display-p ()
-  "Recognize the empty line created by `dm' before Org can parse it."
+  "Recognize the empty line in a new display before Org can parse it."
   (and (bolp) (looking-at-p (rx "\n" (* blank) "\\]"))
        (>= (- (point) (point-min)) 3)
        (equal (buffer-substring-no-properties (- (point) 3) (point)) "\\[\n")))
@@ -540,6 +540,23 @@ immediately after `\\'."
     (when (and key (gethash key tau-math-aas--extensions))
       (setq tau-math-aas--pending (list beg left right key)))))
 
+(defun tau-math-aas--insert-math (template)
+  "Insert TEMPLATE at point in ordinary text, independently of the input method."
+  (unless (eq (tau-math-aas--context) 'text)
+    (user-error "Insert a formula in plain text outside an existing formula"))
+  (setq tau-math-aas--pending nil)
+  (tau-math-aas--expand (point) (point) template))
+
+(defun tau-math-aas-insert-inline ()
+  "Insert \\(...\\) and place point between the delimiters."
+  (interactive "*")
+  (tau-math-aas--insert-math "\\(?\\)"))
+
+(defun tau-math-aas-insert-display ()
+  "Insert \\[...\\] and place point on a blank line inside it."
+  (interactive "*")
+  (tau-math-aas--insert-math "\\[\n?\n\\]"))
+
 (defun tau-math-aas--extend ()
   "Continue a shorter auto-expansion, e.g. bm -> bmat or ii -> iint.
 Only replace the original text if typing continued at its placeholder."
@@ -605,7 +622,9 @@ Only replace the original text if typing continued at its placeholder."
     t))
 
 (defvar-keymap tau-math-aas-mode-map
-  :doc "Leave Org cycling and the major mode's TAB binding intact."
+  :doc "Insert formulas locally and leave TAB to the major mode outside math."
+  "C-c m" #'tau-math-aas-insert-inline
+  "C-c n" #'tau-math-aas-insert-display
   "TAB" '(menu-item "" tau-math-aas-tab
           :filter (lambda (cmd)
                     (and (not (derived-mode-p 'org-mode))
