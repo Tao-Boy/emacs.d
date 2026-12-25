@@ -415,6 +415,18 @@
     (tau-org-pretty-mode -1)
     (should-not (get-text-property 1 'composition))))
 
+(ert-deftest tau-org-pretty-inherits-programming-font ()
+  (with-temp-buffer
+    (org-mode)
+    (tau-org-pretty-mode -1)
+    (let ((faces (copy-tree face-remapping-alist)))
+      ;; Exercise the graphical path even in a batch session.
+      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+                ((symbol-function 'find-font) (lambda (&rest _) t)))
+        (tau-org-pretty-mode 1))
+      (should (equal faces face-remapping-alist))
+      (should (equal line-spacing tau-org-pretty-line-spacing)))))
+
 (ert-deftest tau-org-layout-toggle ()
   (with-temp-buffer
     (org-mode)
